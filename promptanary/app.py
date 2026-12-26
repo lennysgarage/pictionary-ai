@@ -198,6 +198,11 @@ class Repaint(BaseModel):
     change: str = Field("", max_length=300)
 
 
+class PhotoWords(BaseModel):
+    caption: str = Field(min_length=3, max_length=90)
+    change: str = Field(min_length=3, max_length=300)
+
+
 def check_photo_words(*texts: str) -> None:
     if any(BLOCKED_ON_PHOTOS.search(text) for text in texts):
         raise HTTPException(422, "That's a photo of real people, so keep it something they'd laugh at too.")
@@ -251,6 +256,22 @@ async def paint_missing() -> dict:
     for card in hall.library.cards():
         if not card["has_image"] and card["status"] in ("new", "failed", "painting") and hall.painter.waiting < 500:
             paint_card(card["id"], card["prompt"], random.randrange(2**31))
+    return deck_view()
+
+
+@app.put("/api/deck/{cid}/words", dependencies=[Depends(host_only)])
+async def set_photo_words(cid: str, body: PhotoWords) -> dict:
+    """What people guess and what the AI changes, saved without painting again."""
+    if not (card := hall.library.card(cid)) or not card["photo"]:
+        raise HTTPException(404)
+    check_photo_words(body.caption, body.change)
+    if len(body.caption.strip()) < 3 or len(body.change.strip()) < 3:
+        raise HTTPException(422, "Write a few more letters first.")
+    try:
+        cid = hall.library.rename_photo(cid, body.caption)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    hall.library.update(cid, change=body.change.strip())
     return deck_view()
 
 

@@ -87,8 +87,7 @@ export default function Deck() {
         {cards.map(card => (
           <li key={card.id}>
             {card.has_image ? <img loading="lazy" src={`/api/deck/${card.id}/picture?key=${encodeURIComponent(key)}&v=${card.seed}`} alt="" className={card.status === 'painting' ? 'busy' : ''} /> : <div className="blank">{card.status === 'painting' ? 'Painting…' : card.status === 'failed' ? "Didn't paint" : 'Not painted yet'}</div>}
-            <p>{card.prompt}</p>
-            {card.photo && <Change card={card} call={call} />}
+            {card.photo ? <Change card={card} call={call} /> : <p>{card.prompt}</p>}
             <div className="row">
               {card.has_image && card.status !== 'approved' && <button className="solid" onClick={() => call(`/${card.id}`, 'PUT', { status: 'approved' })}>Use it</button>}
               {!card.photo && <button onClick={() => call(`/${card.id}/repaint`, 'POST')} disabled={card.status === 'painting'}>{card.has_image ? 'Repaint' : 'Paint'}</button>}
@@ -103,7 +102,7 @@ export default function Deck() {
 }
 
 /** Shrinks a photo in the browser, which also turns iPhone photos into JPGs where the browser can open them. */
-async function shrink(file: File): Promise<string> {
+async function shrink(file: Blob): Promise<string> {
   const image = await createImageBitmap(file)
   const scale = Math.min(1, 1600 / Math.max(image.width, image.height))
   const canvas = document.createElement('canvas')
@@ -113,6 +112,15 @@ async function shrink(file: File): Promise<string> {
   return canvas.toDataURL('image/jpeg', 0.92)
 }
 
+const canDrop = (data: DataTransfer) => data.types.includes('Files') || data.types.includes('text/uri-list')
+
+/** What was dragged here: a file, or the address of a picture on another site. */
+function dropped(data: DataTransfer): File | string {
+  if (data.files[0]) return data.files[0]
+  const page = new DOMParser().parseFromString(data.getData('text/html'), 'text/html')
+  return page.querySelector('img')?.getAttribute('src') || data.getData('text/uri-list').split(/\r?\n/).find(line => line && !line.startsWith('#')) || ''
+}
+
 /** The model can't work out an edit from the caption alone, so it gets its own instruction. */
 function PhotoForm({ call, onAdded }: { call: Call; onAdded: () => void }) {
   const [photo, setPhoto] = useState('')
@@ -120,7 +128,8 @@ function PhotoForm({ call, onAdded }: { call: Call; onAdded: () => void }) {
   const [caption, setCaption] = useState('')
   const [change, setChange] = useState('')
   const [problem, setProblem] = useState('')
-  const pick = async (file?: File) => {
+  const [over, setOver] = useState(false)
+  const pick = useCallback(async (file?: File) => {
     if (!file) return
     setProblem('')
     try {
@@ -129,7 +138,48 @@ function PhotoForm({ call, onAdded }: { call: Call; onAdded: () => void }) {
       setPhoto('')
       setProblem("This browser can't open that photo. Save it as a JPG or PNG first.")
     }
-  }
+  }, [])
+  const fetchPhoto = useCallback(async (url: string) => {
+    setProblem('')
+    try {
+      const reply = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' })
+      if (!reply.ok) throw new Error(`${reply.status}`)
+      setPhoto(await shrink(await reply.blob()))
+    } catch {
+      setPhoto('')
+      setProblem("That site didn't hand over the photo. Open the photo so it fills the page and drag it again, or right-click it, choose Copy image, and press Ctrl+V here.")
+    }
+  }, [])
+  // The whole page takes drops, so a near miss doesn't open the photo in place of the deck.
+  useEffect(() => {
+    const listening = new AbortController()
+    const on = <K extends keyof WindowEventMap>(name: K, act: (event: WindowEventMap[K]) => void) =>
+      window.addEventListener(name, act, { signal: listening.signal })
+    let ours = false // one of the deck's own pictures is being dragged
+    on('dragstart', () => { ours = true })
+    on('dragend', () => { ours = false })
+    on('dragover', event => {
+      if (ours || !event.dataTransfer || !canDrop(event.dataTransfer)) return
+      event.preventDefault()
+      setOver(true)
+    })
+    on('dragleave', event => { if (!event.relatedTarget) setOver(false) })
+    on('drop', event => {
+      setOver(false)
+      if (ours || !event.dataTransfer || !canDrop(event.dataTransfer)) return
+      event.preventDefault()
+      const found = dropped(event.dataTransfer)
+      if (typeof found === 'string') fetchPhoto(found)
+      else pick(found)
+    })
+    on('paste', event => {
+      const file = event.clipboardData?.files[0]
+      if (!file || event.clipboardData?.types.includes('text/plain')) return
+      event.preventDefault()
+      pick(file)
+    })
+    return () => listening.abort()
+  }, [pick, fetchPhoto])
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!(await call('/photos', 'POST', { caption, change, photo: photo.split(',')[1] }))) return
@@ -142,9 +192,12 @@ function PhotoForm({ call, onAdded }: { call: Call; onAdded: () => void }) {
   return (
     <form onSubmit={submit}>
       <label htmlFor="photo">Or change a photo of your friends. It stays on this computer too.</label>
-      <div className="photo">
+      <div className={over ? 'photo over' : 'photo'}>
         {photo && <img src={photo} alt="The photo you picked" />}
-        <input key={added} id="photo" type="file" accept="image/*" onChange={e => pick(e.target.files?.[0])} />
+        <div>
+          <input key={added} id="photo" type="file" accept="image/*" onChange={e => pick(e.target.files?.[0])} />
+          <small>Or drag one here from a folder or another tab, like Google Photos. Pasting a copied image works too.</small>
+        </div>
       </div>
       {problem && <p className="problem" role="alert">{problem}</p>}
       {photo && (
@@ -162,11 +215,23 @@ function PhotoForm({ call, onAdded }: { call: Call; onAdded: () => void }) {
 }
 
 function Change({ card, call }: { card: Card; call: Call }) {
+  const [caption, setCaption] = useState(card.prompt)
   const [change, setChange] = useState(card.change)
+  const short = caption.trim().length < 3 || change.trim().length < 3
+  const edited = caption.trim() !== card.prompt || change.trim() !== card.change
+  const save = () => call(`/${card.id}/words`, 'PUT', { caption, change })
+  // The old id still works after a new caption, so the repaint can follow the save.
+  const repaint = async () => { if (!edited || (await save())) call(`/${card.id}/repaint`, 'POST') }
   return (
-    <form onSubmit={event => { event.preventDefault(); call(`/${card.id}/repaint`, 'POST', { change }) }}>
-      <textarea rows={2} value={change} onChange={e => setChange(e.target.value)} maxLength={300} aria-label="What the AI should change" />
-      <div className="row"><button disabled={card.status === 'painting' || change.trim().length < 3}>Change it again</button></div>
+    <form onSubmit={event => { event.preventDefault(); save() }}>
+      <label htmlFor={`caption-${card.id}`}>What people have to guess</label>
+      <input id={`caption-${card.id}`} value={caption} onChange={e => setCaption(e.target.value)} maxLength={90} autoComplete="off" />
+      <label htmlFor={`change-${card.id}`}>What the AI should change</label>
+      <textarea id={`change-${card.id}`} rows={2} value={change} onChange={e => setChange(e.target.value)} maxLength={300} />
+      <div className="row">
+        <button disabled={short || !edited}>Save</button>
+        <button type="button" onClick={repaint} disabled={short || card.status === 'painting'}>Paint again</button>
+      </div>
     </form>
   )
 }

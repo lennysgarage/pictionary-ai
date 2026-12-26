@@ -64,17 +64,23 @@ class Library:
         self.state: dict[str, dict] = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
         self.guest_path = data / "guests.json"
         self.guest_log: dict[str, dict] = json.loads(self.guest_path.read_text()) if self.guest_path.exists() else {}
+        self.renamed: dict[str, str] = {}  # old id to new, for paint jobs and games that still hold the old one
         self.tracked: list[str] = []
         for deck in sorted(decks.glob("*.json")):
             self.tracked += json.loads(deck.read_text())
 
     # -- reading
 
+    def current(self, cid: str) -> str:
+        while cid in self.renamed:
+            cid = self.renamed[cid]
+        return cid
+
     def image_path(self, cid: str) -> Path:
-        return self.images / f"{cid}.webp"
+        return self.images / f"{self.current(cid)}.webp"
 
     def photo_path(self, cid: str) -> Path:
-        return self.photos / f"{cid}.webp"
+        return self.photos / f"{self.current(cid)}.webp"
 
     def cards(self) -> list[dict]:
         seen, cards = set(), []
@@ -93,6 +99,7 @@ class Library:
         return cards
 
     def card(self, cid: str) -> dict | None:
+        cid = self.current(cid)
         return next((c for c in self.cards() if c["id"] == cid), None)
 
     def playable(self) -> list[dict]:
@@ -113,20 +120,44 @@ class Library:
     # -- writing
 
     def update(self, cid: str, **changes) -> None:
-        self.state.setdefault(cid, {}).update(changes)
+        self.state.setdefault(self.current(cid), {}).update(changes)
         write_json(self.state_path, self.state)
 
     def add(self, prompt: str) -> str:
         prompt = " ".join(prompt.split())
         cid = card_id(prompt)
+        self.renamed.pop(cid, None)
         if not self.card(cid):
             self.custom.append(prompt)
             write_json(self.custom_path, self.custom)
         return cid
 
+    def taken(self, cid: str) -> bool:
+        return any(c["id"] == cid for c in self.cards())
+
+    def rename_photo(self, cid: str, caption: str) -> str:
+        """Changes what everyone guesses. The id comes from the caption, so the files move too."""
+        old, caption = self.current(cid), " ".join(caption.split())
+        new = card_id(caption)
+        if new != old:
+            if self.taken(new):
+                raise ValueError("There's already a picture with that caption.")
+            photo, image = self.photo_path(old), self.image_path(old)
+            self.renamed.pop(new, None)
+            os.replace(photo, self.photo_path(new))
+            self.image_path(new).unlink(missing_ok=True)  # left by a deleted prompt with the same words
+            if image.exists():
+                os.replace(image, self.image_path(new))
+            self.state[new] = self.state.pop(old, {})
+            write_json(self.state_path, self.state)
+            self.renamed[old] = new
+        self.custom = [caption if card_id(p) == old else p for p in self.custom]
+        write_json(self.custom_path, self.custom)
+        return new
+
     def add_photo(self, caption: str, change: str, photo: bytes) -> str:
         """A photo for the image model to edit. The caption is what everyone guesses."""
-        if self.card(card_id(" ".join(caption.split()))):
+        if self.taken(card_id(" ".join(caption.split()))):
             raise ValueError("There's already a picture with that caption.")
         try:
             with Image.open(io.BytesIO(photo)) as image:
@@ -143,6 +174,7 @@ class Library:
         return cid
 
     def remove_custom(self, cid: str) -> None:
+        cid = self.current(cid)
         if (card := self.card(cid)) and card["photo"]:  # it's of real people, so leave nothing behind
             self.photo_path(cid).unlink()
             self.image_path(cid).unlink(missing_ok=True)

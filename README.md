@@ -26,7 +26,7 @@ It prints a TV link and a deck link, and guests scan the QR code on the TV. The 
 
 ## The deck
 
-Only approved pictures are played. On the deck page you can approve, repaint or leave out each one, and add your own prompts. You can also add a photo of your friends and say what to change in it. The caption is what people guess, and the change is what the model does, so spell it out: "the boys playing mahjong" and "Replace the poker table and chips with a mahjong table covered in tiles". Pictures guests asked for are kept under "Guest pictures", where you can add them to the deck. Ones that haven't been played stay covered, so they don't spoil the bonus round for you. Your prompts and all pictures stay in `data/`, which git ignores. The general prompts are in `decks/general.json`.
+Only approved pictures are played. On the deck page you can approve, repaint or leave out each one, and add your own prompts. You can also add a photo of your friends and say what to change in it. Choose a file, drag a photo in from a folder or another tab such as Google Photos, or paste a copied image. The caption is what people guess, and the change is what the model does, so spell it out: "the boys playing mahjong" and "Replace the poker table and chips with a mahjong table covered in tiles". You can edit both later, and saving a new caption doesn't repaint the picture. Pictures guests asked for are kept under "Guest pictures", where you can add them to the deck. Ones that haven't been played stay covered, so they don't spoil the bonus round for you. Your prompts and all pictures stay in `data/`, which git ignores. The general prompts are in `decks/general.json`.
 
 ## Set up a new machine
 

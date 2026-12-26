@@ -206,9 +206,12 @@ select { min-height: 44px; padding: 0.4rem 0.6rem; background: var(--ink-3); bor
 .deck li img, .deck .blank { width: 100%; aspect-ratio: 1; object-fit: contain; background: var(--ink-3); }
 .deck .blank { display: grid; place-items: center; color: var(--dim); }
 .deck .adders { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1.5rem 2rem; align-items: start; }
-.deck .photo { display: flex; align-items: center; gap: 0.8rem; }
+.deck .photo { display: flex; align-items: center; gap: 0.8rem; padding: 1rem; border: 2px dashed var(--ink-3); }
+.deck .photo.over { border-color: var(--gold); background: var(--ink-3); }
+.deck .photo > div { display: grid; gap: 0.5rem; min-width: 0; }
+.deck .photo input { max-width: 100%; }
 .deck .photo img { width: 7rem; }
-.deck li textarea { font-size: 1rem; }
+.deck li textarea, .deck li input { font-size: 1rem; }
 .deck li a { display: block; }
 .deck small { display: block; color: var(--dim); }
 .deck .busy { opacity: 0.35; }

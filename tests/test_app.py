@@ -41,7 +41,7 @@ def next_state(socket, want=lambda s: True):
 
 @pytest.mark.parametrize("method,path", [
     ("POST", "/api/rooms"), ("GET", "/api/deck"), ("POST", "/api/deck"), ("PUT", "/api/public-url"),
-    ("POST", "/api/deck/guests/x/keep"), ("DELETE", "/api/deck/guests/x"), ("POST", "/api/deck/photos"), ("POST", "/api/deck/paint-missing"), ("POST", "/api/deck/x/repaint"), ("DELETE", "/api/deck/x"),
+    ("POST", "/api/deck/guests/x/keep"), ("DELETE", "/api/deck/guests/x"), ("POST", "/api/deck/photos"), ("POST", "/api/deck/paint-missing"), ("POST", "/api/deck/x/repaint"), ("PUT", "/api/deck/x/words"), ("DELETE", "/api/deck/x"),
 ])
 def test_guests_cannot_reach_the_hosts_pages(client, method, path):
     assert client.request(method, path).status_code == 403
@@ -108,6 +108,50 @@ def test_host_can_add_a_photo_to_edit(client, library):
 
     client.delete(f"/api/deck/{card['id']}", headers=HOST)
     assert not library.photo_path(card["id"]).exists() and not library.card(card["id"])
+
+
+def test_host_can_reword_a_photo_while_it_paints(client, library):
+    out = io.BytesIO()
+    Image.new("RGB", (640, 640), "teal").save(out, "PNG")
+    body = {"caption": "the boys playing poker", "change": "Add hats.", "photo": base64.b64encode(out.getvalue()).decode()}
+    client.post("/api/deck/photos", headers=HOST, json=body)
+    old = next(c for c in library.cards() if c["photo"])["id"]
+    painted = library.image_path(library.playable()[0]["id"]).read_bytes()
+    jobs = app_module.hall.painter.jobs
+
+    def reword(cid, caption, change="Add crowns."):
+        return client.put(f"/api/deck/{cid}/words", headers=HOST, json={"caption": caption, "change": change})
+
+    count = len(jobs)
+    card = next(c for c in reword(old, " the kings  playing poker ").json()["cards"] if c["photo"])
+    assert (card["prompt"], card["change"], card["status"]) == ("the kings playing poker", "Add crowns.", "painting")
+    assert card["id"] != old and len(jobs) == count  # saving doesn't paint
+    assert not (library.photos / f"{old}.webp").exists()
+
+    library.save_image(old, painted, 7)  # the job that started under the old caption
+    assert library.card(card["id"])["has_image"] and library.card(card["id"])["status"] == "review"
+    client.put(f"/api/deck/{card['id']}", headers=HOST, json={"status": "approved"})
+    reword(card["id"], "The Kings playing poker")  # only the capitals
+    reword(card["id"], "royalty at the poker table")
+    final = library.card(old)
+    assert final["prompt"] == "royalty at the poker table" and final["status"] == "approved"
+    assert library.image_path(old).read_bytes() == painted  # a game that already drew it still finds it
+    client.post(f"/api/deck/{old}/repaint", headers=HOST)
+    assert jobs[-1][0].startswith("Add crowns.")
+
+    taken = next(c["prompt"] for c in library.cards() if not c["photo"])
+    assert "already" in reword(old, taken).json()["detail"]
+    assert reword(old, "the boys naked").status_code == 422 and reword(old, "     ").status_code == 422
+    assert reword(next(c["id"] for c in library.cards() if not c["photo"]), "something else").status_code == 404
+
+    client.post("/api/deck/photos", headers=HOST, json=body)  # the first caption is free again
+    assert len([c for c in library.cards() if c["photo"]]) == 2 and library.card(old)["prompt"] == "the boys playing poker"
+    assert reword(old, "the boys playing chess").status_code == 200
+    assert reword(library.current(old), "the boys playing poker").status_code == 200  # and back again
+    assert library.card(old)["prompt"] == "the boys playing poker"
+    client.delete(f"/api/deck/{final['id']}", headers=HOST)
+    client.delete(f"/api/deck/{old}", headers=HOST)
+    assert not list(library.photos.iterdir())
 
 
 def test_qr_code_stands_alone_as_an_image(client):
