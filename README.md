@@ -1,38 +1,64 @@
-# Promptanary!
+# Promptanary
 
-A real-time image generation game where players guess prompts based on AI-generated images.
+A party game. An AI painted something, the picture sharpens on the TV, and everyone guesses the prompt on their phones.
 
-## Quick Start
+## Game night
 
-### Prerequisites
-- Python 3.12+
-- Node.js 20+
-- pip
-- npm
-
-### Backend Setup
-
-1. **Install Python dependencies:**
-```shell
-pip intall -r requirements.txt
+```bash
+./party.sh
 ```
 
-2. Two servers to start up, `ai_server.py` and `game_server.py`.
-`ai_server.py` host the image generation and prompt similarity testing models.
-`game_server.py` hosts the guessing game logic, controlling websocket connections to players aswell as retrieving images from the ai-server to broadcast to players.
+It prints a TV link and a deck link, and guests scan the QR code on the TV. The site goes out through a Cloudflare tunnel, so guests don't need your Wi-Fi. Use `./party.sh --local` to stay on this computer.
 
-### Frontend Setup
-```shell
-cd frontend/
+- Keep the computer awake, and don't run another model on the GPU.
+- New to the game? "How to play" on the TV plays a 30-second demo for the room. On a phone it opens a practice round with real scores.
+- On the TV: `F` for full screen, space to pause, `→` to skip. The first person to join can also start, pause and skip from their phone.
+- Phones that lock or lose signal rejoin with their score. If someone switches browsers, they get their seat back by typing the same name.
+- Logs are in `data/logs`.
+
+## How it plays
+
+- 10 rounds of 45 seconds, in teams of 3, plus one bonus round. The TV lobby changes all of that.
+- A team scores its best guess in each round, up to 1,000 points. Early guesses are worth more.
+- Before the game, guests can write a prompt for the bonus round. Their team sits that round out and earns the average of what everyone else scores. It pays double.
+
+## The deck
+
+Only approved pictures are played. On the deck page you can approve, repaint or leave out each one, and add your own prompts. Your prompts and all pictures stay in `data/`, which git ignores. The general prompts are in `decks/general.json`.
+
+## Set up a new machine
+
+You need an NVIDIA GPU with 12 GB, [uv](https://docs.astral.sh/uv/), Node 22 or later, and `cloudflared`.
+
+```bash
+uv sync
+./scripts/get-models.sh   # about 16 GB
 ```
 
-1. **Install Node dependencies:**
-```shell
-npm i
+### A permanent address
+
+Without this, guests get a temporary address that changes every time you start the game. If you have a domain on Cloudflare, run this once and approve it in the browser:
+
+```bash
+./scripts/setup-tunnel.sh party.example.com
 ```
 
-2. **Run dev server:**
-```shell
-npm run dev
-```
+From then on `./party.sh` uses that address. It only works while the game is running. The tunnel's credentials stay in `data/`, and deleting `data/hostname` goes back to temporary links.
 
+## How it's built
+
+| Part | What it does |
+|---|---|
+| `promptanary/game.py` | One room: teams, rounds, scoring, and what each screen may see |
+| `promptanary/app.py` | Web pages, websockets, and the host key check |
+| `promptanary/scoring.py` | Scores a guess from meaning (all-MiniLM-L6-v2, on the CPU) and matching words, with typo repair |
+| `promptanary/imaging.py` | FLUX.2 [klein] 4B, in its own process so a GPU crash can't end the game |
+| `frontend/src/Tutorial.tsx` | The practice round and the TV demo. Their picture isn't in the deck |
+| `promptanary/library.py` | Prompts, approvals and pictures |
+| `frontend/` | React pages for phones, the TV and the deck |
+
+```bash
+uv run pytest                                              # tests
+uv run python scripts/simulate.py --players 30             # fake guests, some with bad signal
+cd frontend && npm run dev                                 # live-reloading site on top of a running game server
+```

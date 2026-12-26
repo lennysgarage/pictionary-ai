@@ -1,5 +1,16 @@
 __pycache__/
 venv/
+.venv/
+.pytest_cache/
+# Pictures, approvals, inside jokes, logs and the host key
+data/
 digest.txt
 .DS_Store
+.env
 .env.*
+# Credentials, wherever they end up
+*.pem
+host.key
+tunnel.json
+*.token
+*.log
