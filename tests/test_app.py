@@ -110,6 +110,27 @@ def test_host_can_add_a_photo_to_edit(client, library):
     assert not library.photo_path(card["id"]).exists() and not library.card(card["id"])
 
 
+def test_host_can_add_a_finished_picture(client, library):
+    out = io.BytesIO()
+    Image.new("RGB", (900, 600), "teal").save(out, "PNG")
+    jobs = app_module.hall.painter.jobs
+    count = len(jobs)
+    body = {"caption": "the boys on the moon", "change": " ", "photo": base64.b64encode(out.getvalue()).decode()}
+    card = next(c for c in client.post("/api/deck/photos", headers=HOST, json=body).json()["cards"] if c["photo"])
+    assert card["status"] == "approved" and len(jobs) == count  # in the game, and never painted
+    assert card["id"] in [c["id"] for c in library.playable()]
+    assert client.get(f"/api/deck/{card['id']}/picture?key=secret").content == library.photo_path(card["id"]).read_bytes()
+
+    path = f"/api/deck/{card['id']}"
+    assert client.post(f"{path}/repaint", headers=HOST).status_code == 422 and len(jobs) == count  # nothing to change
+    assert client.put(f"{path}/words", headers=HOST, json={"caption": "the boys on Mars", "change": ""}).status_code == 200
+    assert library.card(card["id"])["prompt"] == "the boys on Mars" and library.card(card["id"])["status"] == "approved"
+    client.post(f"{path}/repaint", headers=HOST, json={"change": "Add a rover."})
+    assert jobs[-1][0].startswith("Add a rover.")
+    client.delete(path, headers=HOST)
+    assert not library.image_path(card["id"]).exists() and not library.photo_path(card["id"]).exists()
+
+
 def test_host_can_reword_a_photo_while_it_paints(client, library):
     out = io.BytesIO()
     Image.new("RGB", (640, 640), "teal").save(out, "PNG")

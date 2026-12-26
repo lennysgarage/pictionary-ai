@@ -121,6 +121,9 @@ function dropped(data: DataTransfer): File | string {
   return page.querySelector('img')?.getAttribute('src') || data.getData('text/uri-list').split(/\r?\n/).find(line => line && !line.startsWith('#')) || ''
 }
 
+/** An instruction is optional, but a letter or two isn't one. */
+const tooShort = (change: string) => change.trim().length > 0 && change.trim().length < 3
+
 /** The model can't work out an edit from the caption alone, so it gets its own instruction. */
 function PhotoForm({ call, onAdded }: { call: Call; onAdded: () => void }) {
   const [photo, setPhoto] = useState('')
@@ -191,7 +194,7 @@ function PhotoForm({ call, onAdded }: { call: Call; onAdded: () => void }) {
   }
   return (
     <form onSubmit={submit}>
-      <label htmlFor="photo">Or change a photo of your friends. It stays on this computer too.</label>
+      <label htmlFor="photo">Or add a photo or a finished picture. It stays on this computer too.</label>
       <div className={over ? 'photo over' : 'photo'}>
         {photo && <img src={photo} alt="The photo you picked" />}
         <div>
@@ -204,10 +207,10 @@ function PhotoForm({ call, onAdded }: { call: Call; onAdded: () => void }) {
         <>
           <label htmlFor="caption">What people have to guess</label>
           <input id="caption" value={caption} onChange={e => setCaption(e.target.value)} maxLength={90} placeholder="the boys playing mahjong" autoComplete="off" />
-          <label htmlFor="change">What the AI should change</label>
+          <label htmlFor="change">What the AI should change (optional)</label>
           <input id="change" value={change} onChange={e => setChange(e.target.value)} maxLength={300} placeholder="Replace the poker table and chips with a mahjong table covered in tiles" autoComplete="off" />
-          <small>Say exactly what to swap. It doesn't know anyone by name, so to change one person, use a photo of just them.</small>
-          <div className="row"><button className="solid" disabled={caption.trim().length < 3 || change.trim().length < 3}>Add and paint</button></div>
+          <small>Leave this empty to use the picture as it is. Otherwise, say exactly what to swap. It doesn't know anyone by name, so to change one person, use a photo of just them.</small>
+          <div className="row"><button className="solid" disabled={caption.trim().length < 3 || tooShort(change)}>{change.trim() ? 'Add and paint' : 'Add to the game'}</button></div>
         </>
       )}
     </form>
@@ -217,7 +220,7 @@ function PhotoForm({ call, onAdded }: { call: Call; onAdded: () => void }) {
 function Change({ card, call }: { card: Card; call: Call }) {
   const [caption, setCaption] = useState(card.prompt)
   const [change, setChange] = useState(card.change)
-  const short = caption.trim().length < 3 || change.trim().length < 3
+  const short = caption.trim().length < 3 || tooShort(change)
   const edited = caption.trim() !== card.prompt || change.trim() !== card.change
   const save = () => call(`/${card.id}/words`, 'PUT', { caption, change })
   // The old id still works after a new caption, so the repaint can follow the save.
@@ -230,7 +233,7 @@ function Change({ card, call }: { card: Card; call: Call }) {
       <textarea id={`change-${card.id}`} rows={2} value={change} onChange={e => setChange(e.target.value)} maxLength={300} />
       <div className="row">
         <button disabled={short || !edited}>Save</button>
-        <button type="button" onClick={repaint} disabled={short || card.status === 'painting'}>Paint again</button>
+        <button type="button" onClick={repaint} disabled={short || !change.trim() || card.status === 'painting'}>{card.change ? 'Paint again' : 'Paint'}</button>
       </div>
     </form>
   )

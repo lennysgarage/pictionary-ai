@@ -156,7 +156,8 @@ class Library:
         return new
 
     def add_photo(self, caption: str, change: str, photo: bytes) -> str:
-        """A photo for the image model to edit. The caption is what everyone guesses."""
+        """A photo for the image model to edit, or with no change, a picture to play as it is.
+        The caption is what everyone guesses."""
         if self.taken(card_id(" ".join(caption.split()))):
             raise ValueError("There's already a picture with that caption.")
         try:
@@ -171,6 +172,9 @@ class Library:
         # Saved fresh, which leaves out where and when it was taken.
         ImageOps.fit(image, size).save(self.photo_path(cid), "WEBP", quality=92)
         self.update(cid, change=change)
+        if not change:
+            self.save_image(cid, self.photo_path(cid).read_bytes(), random.randrange(2**31))
+            self.update(cid, status="approved")  # the host has already seen it
         return cid
 
     def remove_custom(self, cid: str) -> None:

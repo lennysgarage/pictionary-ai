@@ -190,7 +190,7 @@ class CardStatus(BaseModel):
 
 class NewPhoto(BaseModel):
     caption: str = Field(min_length=3, max_length=90)
-    change: str = Field(min_length=3, max_length=300)
+    change: str = Field("", max_length=300)  # empty plays the picture as it is
     photo: str = Field(max_length=20_000_000)  # base64
 
 
@@ -200,7 +200,7 @@ class Repaint(BaseModel):
 
 class PhotoWords(BaseModel):
     caption: str = Field(min_length=3, max_length=90)
-    change: str = Field(min_length=3, max_length=300)
+    change: str = Field("", max_length=300)  # empty plays the picture as it is
 
 
 def check_photo_words(*texts: str) -> None:
@@ -247,7 +247,8 @@ async def add_photo(body: NewPhoto) -> dict:
         raise HTTPException(422, "That photo didn't arrive in one piece. Try again.") from None
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
-    paint_card(cid, body.caption, random.randrange(2**31))
+    if body.change.strip():
+        paint_card(cid, body.caption, random.randrange(2**31))
     return deck_view()
 
 
@@ -265,7 +266,7 @@ async def set_photo_words(cid: str, body: PhotoWords) -> dict:
     if not (card := hall.library.card(cid)) or not card["photo"]:
         raise HTTPException(404)
     check_photo_words(body.caption, body.change)
-    if len(body.caption.strip()) < 3 or len(body.change.strip()) < 3:
+    if len(body.caption.strip()) < 3:
         raise HTTPException(422, "Write a few more letters first.")
     try:
         cid = hall.library.rename_photo(cid, body.caption)
@@ -282,6 +283,8 @@ async def repaint(cid: str, body: Repaint | None = None) -> dict:
     if card["photo"] and body and body.change.strip():
         check_photo_words(body.change)
         hall.library.update(cid, change=body.change.strip())
+    elif card["photo"] and not card["change"]:
+        raise HTTPException(422, "Say what the AI should change first.")
     paint_card(cid, card["prompt"], random.randrange(2**31))
     return deck_view()
 
