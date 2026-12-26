@@ -397,7 +397,7 @@ class Room:
         for side in self.sides.values():
             side.score = side.gained = side.similarity = 0
         hand = self.library.draw(self.settings.rounds)
-        self.total = len(hand) + self.settings.bonus
+        self.total = len(hand)  # bonus rounds are named, not counted, and may not happen
         for number, card in enumerate(hand, 1):
             target = await asyncio.to_thread(self.scorer.target, card["prompt"])
             self.library.mark_played(card["id"])
@@ -412,7 +412,6 @@ class Room:
             target = await asyncio.to_thread(self.scorer.target, entry.prompt)
             self.library.guest_played(entry.image)
             await self.play(Round(number, entry.prompt, entry.image, target, pid, self.players[pid].name))
-        self.total = number
         self.awards = self.give_awards()
         self.phase, self.duration = Phase.FINAL, 0
         self.changed()

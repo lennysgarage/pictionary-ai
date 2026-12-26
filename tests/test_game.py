@@ -173,6 +173,7 @@ async def test_bonus_round_pays_the_author_and_benches_their_team(room, until):
     assert (guest["prompt"], guest["author"], guest["played"]) == (prompt, author.name, 0)
     room.start()
     await until(lambda: room.phase is Phase.ROUND)
+    assert (room.round.number, room.total) == (1, 1)  # "Round 1 of 1", without the bonus round
     room.skip()
     await until(lambda: room.phase is Phase.REVEAL)
     room.skip()
