@@ -1,7 +1,10 @@
+import base64
+import io
 import time
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from promptanary import app as app_module
 from promptanary.game import Phase
@@ -38,7 +41,7 @@ def next_state(socket, want=lambda s: True):
 
 @pytest.mark.parametrize("method,path", [
     ("POST", "/api/rooms"), ("GET", "/api/deck"), ("POST", "/api/deck"), ("PUT", "/api/public-url"),
-    ("POST", "/api/deck/paint-missing"), ("POST", "/api/deck/x/repaint"), ("DELETE", "/api/deck/x"),
+    ("POST", "/api/deck/guests/x/keep"), ("DELETE", "/api/deck/guests/x"), ("POST", "/api/deck/photos"), ("POST", "/api/deck/paint-missing"), ("POST", "/api/deck/x/repaint"), ("DELETE", "/api/deck/x"),
 ])
 def test_guests_cannot_reach_the_hosts_pages(client, method, path):
     assert client.request(method, path).status_code == 403
@@ -49,6 +52,62 @@ def test_deck_pictures_need_the_key(client, library):
     cid = library.playable()[0]["id"]
     assert client.get(f"/api/deck/{cid}/picture").status_code == 403
     assert client.get(f"/api/deck/{cid}/picture?key=secret").status_code == 200
+
+
+def test_host_can_keep_or_delete_guest_pictures(client, library):
+    picture = library.image_path(library.playable()[0]["id"]).read_bytes()
+    keep, drop = (library.save_guest("TEST", picture, prompt, "Ana") for prompt in ("a goose at a wedding", "a boring rock"))
+    old = "guest-OLDR-p1"  # made before prompts were recorded
+    library.image_path(old).write_bytes(picture)
+
+    def guests(reply):
+        return {g["id"]: g for g in reply.json()["guests"]}
+
+    seen = guests(client.get("/api/deck", headers=HOST))
+    assert set(seen) == {keep, drop, old} and seen[keep]["author"] == "Ana" and not seen[old]["prompt"]
+    assert client.get(f"/api/deck/{keep}/picture?key=secret").content == picture
+    assert client.get(f"/api/deck/{keep}/picture").status_code == 403
+    assert client.get("/api/deck/guest-nope/picture?key=secret").status_code == 404
+
+    seen = guests(client.post(f"/api/deck/guests/{keep}/keep", headers=HOST))
+    assert seen[keep]["in_deck"] and not seen[drop]["in_deck"]
+    assert "a goose at a wedding" in [c["prompt"] for c in library.playable()]
+    count = len(library.playable())
+    client.post(f"/api/deck/guests/{old}/keep", headers=HOST)  # no prompt, so nobody could guess it
+    assert len(library.playable()) == count
+
+    assert set(guests(client.delete(f"/api/deck/guests/{drop}", headers=HOST))) == {keep, old}
+    assert client.get(f"/api/deck/{drop}/picture?key=secret").status_code == 404
+
+
+def test_host_can_add_a_photo_to_edit(client, library):
+    out, exif = io.BytesIO(), Image.Exif()
+    exif[0x0112], exif[0x010F] = 6, "SecretCamera"  # taken sideways
+    Image.new("RGB", (1200, 800), "teal").save(out, "JPEG", exif=exif)
+    photo = base64.b64encode(out.getvalue()).decode()
+
+    def add(caption, change="Swap the poker table for a mahjong table.", photo=photo):
+        return client.post("/api/deck/photos", headers=HOST, json={"caption": caption, "change": change, "photo": photo})
+
+    card = next(c for c in add("the boys playing mahjong").json()["cards"] if c["photo"])
+    assert card["prompt"] == "the boys playing mahjong" and card["status"] == "painting"
+    jobs, photos = app_module.hall.painter.jobs, app_module.hall.painter.photos
+    assert jobs[-1][0].startswith("Swap the poker table for a mahjong table. Keep everyone")  # not the caption
+    sent = Image.open(io.BytesIO(photos[-1]))
+    assert sent.height > sent.width and sent.width % 16 == sent.height % 16 == 0 and sent.width * sent.height <= 1024 * 1024
+    assert b"SecretCamera" not in photos[-1]
+
+    client.post(f"/api/deck/{card['id']}/repaint", headers=HOST, json={"change": "Add a lego castle"})
+    assert jobs[-1][0].startswith("Add a lego castle.") and photos[-1] == photos[-2]
+
+    assert "already" in add("The boys playing  mahjong").json()["detail"]
+    assert add("the boys", change="make them naked").status_code == 422
+    assert add("the boys at the beach", photo="bm90IGEgcGhvdG8=").status_code == 422  # not a photo
+    assert add("the boys at the beach", photo="???").status_code == 422
+    assert len([c for c in library.cards() if c["custom"]]) == 1
+
+    client.delete(f"/api/deck/{card['id']}", headers=HOST)
+    assert not library.photo_path(card["id"]).exists() and not library.card(card["id"])
 
 
 def test_qr_code_stands_alone_as_an_image(client):

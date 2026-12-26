@@ -19,12 +19,14 @@ It prints a TV link and a deck link, and guests scan the QR code on the TV. The 
 ## How it plays
 
 - 10 rounds of 45 seconds, in teams of 3, plus one bonus round. The TV lobby changes all of that.
+- Pictures start blocky and are fully sharp a little before halfway. To change that, edit `STAGES` in `promptanary/library.py` (widths in pixels) and `SHARP_BY` in `promptanary/game.py`.
+- Players have a name and a team. Anyone can rename their team from their phone in the lobby, and shuffling the teams resets the names.
 - A team scores its best guess in each round, up to 1,000 points. Early guesses are worth more.
 - Before the game, guests can write a prompt for the bonus round. Their team sits that round out and earns the average of what everyone else scores. It pays double.
 
 ## The deck
 
-Only approved pictures are played. On the deck page you can approve, repaint or leave out each one, and add your own prompts. Your prompts and all pictures stay in `data/`, which git ignores. The general prompts are in `decks/general.json`.
+Only approved pictures are played. On the deck page you can approve, repaint or leave out each one, and add your own prompts. You can also add a photo of your friends and say what to change in it. The caption is what people guess, and the change is what the model does, so spell it out: "the boys playing mahjong" and "Replace the poker table and chips with a mahjong table covered in tiles". Pictures guests asked for are kept under "Guest pictures", where you can add them to the deck. Ones that haven't been played stay covered, so they don't spoil the bonus round for you. Your prompts and all pictures stay in `data/`, which git ignores. The general prompts are in `decks/general.json`.
 
 ## Set up a new machine
 

@@ -1,5 +1,6 @@
 """Queue in front of the image service. Guests' bonus prompts jump ahead of deck work."""
 import asyncio
+import base64
 import itertools
 import logging
 import re
@@ -17,6 +18,9 @@ BLOCKED = re.compile(
     r"vagina\w*|pussy|genital\w*|orgasm\w*|orgy|hentai|erotic\w*|lingerie|undress\w*|fetish\w*|bdsm|rape\w*|"
     r"gore|gory|beheading|suicide|lynch\w*|nazi\w*|swastika\w*)\b", re.I)
 
+# The deck page also edits photos of real people, so be stricter there.
+BLOCKED_ON_PHOTOS = re.compile(BLOCKED.pattern + r"|\b(bikini\w*|underwear|panties|thong\w*|shirtless|undies|stripper\w*|bulge)\b", re.I)
+
 Done = Callable[[bytes | None], Awaitable[None]]
 
 
@@ -33,8 +37,10 @@ class Painter:
     def waiting(self) -> int:
         return self.queue.qsize() + self.busy
 
-    def paint(self, prompt: str, seed: int, done: Done, urgent: bool = False) -> None:
-        self.queue.put_nowait((0 if urgent else 1, next(self.order), prompt, seed, done))
+    def paint(self, prompt: str, seed: int, done: Done, urgent: bool = False, photo: bytes = b"") -> None:
+        """With a photo, the prompt says what to change in it."""
+        job = {"prompt": prompt, "seed": seed, "photo": base64.b64encode(photo).decode()}
+        self.queue.put_nowait((0 if urgent else 1, next(self.order), job, done))
 
     async def watch(self) -> None:
         async with httpx.AsyncClient(timeout=3) as http:
@@ -48,11 +54,12 @@ class Painter:
     async def work(self) -> None:
         async with httpx.AsyncClient(timeout=120) as http:
             while True:
-                _, _, prompt, seed, done = await self.queue.get()
+                _, _, job, done = await self.queue.get()
+                prompt = job["prompt"]
                 self.busy = True
                 image = None
                 try:
-                    reply = await http.post(f"{self.url}/generate", json={"prompt": prompt, "seed": seed})
+                    reply = await http.post(f"{self.url}/generate", json=job)
                     reply.raise_for_status()
                     image = reply.content
                     self.last_error = ""

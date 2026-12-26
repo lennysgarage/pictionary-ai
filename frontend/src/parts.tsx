@@ -57,6 +57,16 @@ export function Picture({ game }: { game: Game }) {
   )
 }
 
+/** Someone's initials in a circle. */
+export function Badge({ name }: { name: string }) {
+  return <i className="badge" aria-hidden="true">{name.split(' ').slice(0, 2).map(word => [...word][0]).join('').toUpperCase()}</i>
+}
+
+/** People as bubbles. */
+export function Who({ names, me }: { names: string[]; me?: string }) {
+  return <span className="who">{names.map(name => <span key={name} className={`chip ${name === me ? 'me' : ''}`}><Badge name={name} />{name === me ? 'You' : name}</span>)}</span>
+}
+
 export function Wordmark() {
   return (
     <h1 className="wordmark" aria-label="Promptanary">

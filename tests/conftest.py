@@ -27,8 +27,10 @@ class FakePainter:
 
     def __init__(self):
         self.jobs = []
+        self.photos = []
 
-    def paint(self, prompt, seed, done, urgent=False):
+    def paint(self, prompt, seed, done, urgent=False, photo=b""):
+        self.photos.append(photo)
         self.jobs.append((prompt, done))
 
 

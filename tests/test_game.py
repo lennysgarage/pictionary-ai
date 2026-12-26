@@ -5,6 +5,7 @@ import math
 import pytest
 from PIL import Image
 
+from promptanary.config import ROOT
 from promptanary.game import Phase, Refused
 from promptanary.library import STAGES, stage_image
 from promptanary.scoring import points
@@ -42,6 +43,25 @@ def test_names(room):
         room.join("jo")
     with pytest.raises(Refused):
         room.join("   ")
+
+
+async def test_anyone_can_rename_their_own_team_in_the_lobby(room, until):
+    a, *rest = fill(room, 6)
+    other = next(p for p in rest if p.side != a.side)
+    room.rename(a, "  The \n Dream   Team ")
+    assert room.sides[a.side].name == "The Dream Team"
+    room.rename(a, "The dream team")  # fixing your own capitals isn't a clash
+    with pytest.raises(Refused):
+        room.rename(other, "the DREAM team")
+    with pytest.raises(Refused):
+        room.rename(a, "   ")
+    room.rename(a, "x" * 50)
+    assert room.sides[a.side].name == "x" * 20
+    room.start()
+    await until(lambda: room.phase is Phase.ROUND)
+    room.rename(a, "Too late")
+    assert room.sides[a.side].name == "x" * 20
+    room.back_to_lobby()
 
 
 async def test_reconnecting_keeps_score_and_seat(room, until):
@@ -145,15 +165,19 @@ async def test_bonus_round_pays_the_author_and_benches_their_team(room, until):
     author = players[0]
     room.submit_prompt(author, "raccoon hosting karaoke")
     prompt, done = room.painter.jobs[0]
+    assert not room.library.guests()
     picture = io.BytesIO()
     Image.new("RGB", (64, 64), "red").save(picture, "WEBP")
     await done(picture.getvalue())
+    [guest] = room.library.guests()
+    assert (guest["prompt"], guest["author"], guest["played"]) == (prompt, author.name, 0)
     room.start()
     await until(lambda: room.phase is Phase.ROUND)
     room.skip()
     await until(lambda: room.phase is Phase.REVEAL)
     room.skip()
     await until(lambda: room.phase is Phase.ROUND and room.round.author == author.id)
+    assert room.library.guest(guest["id"])["played"]
     await room.guess(author, prompt)
     assert room.sides[author.side].score == 0  # the author can't guess their own
     other = next(p for p in players if p.side != author.side)
@@ -164,6 +188,19 @@ async def test_bonus_round_pays_the_author_and_benches_their_team(room, until):
     await until(lambda: room.phase is Phase.REVEAL)
     assert room.sides[author.side].score == earned / (len(room.sides) - 1)
     room.back_to_lobby()
+
+
+async def test_guest_pictures_are_kept_unless_the_guest_changes_their_mind(room):
+    room.settings.bonus = 1
+    guest = fill(room, 4)[0]
+    for n, prompt in enumerate(("first idea", "better idea", "next game's idea")):
+        room.submit_prompt(guest, prompt)
+        await room.painter.jobs[n][1](b"picture %d" % n)
+        if n == 1:
+            room.submissions[guest.id].used = True  # it was played, and they write another
+    assert {g["prompt"] for g in room.library.guests()} == {"better idea", "next game's idea"}
+    room.library.remove_guest(room.submissions[guest.id].image)
+    assert room.pick_author() is None  # the host deleted it, so there's nothing to show
 
 
 async def test_game_carries_on_without_the_image_service(room, until):
@@ -186,6 +223,11 @@ def test_unwelcome_prompts(room, text):
     player, *_ = fill(room, 2)
     with pytest.raises(Refused):
         room.submit_prompt(player, text)
+
+
+def test_the_tutorial_picture_sharpens_like_the_game():
+    for stage, width in enumerate(STAGES[:-1]):
+        assert Image.open(ROOT / f"frontend/src/duck/{stage}.webp").width == width
 
 
 def test_early_stages_are_tiny(library):

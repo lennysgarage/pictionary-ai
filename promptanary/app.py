@@ -1,5 +1,7 @@
 """HTTP and websockets around the rooms. Run with: uvicorn promptanary.app:app"""
 import asyncio
+import base64
+import binascii
 import contextlib
 import io
 import json
@@ -17,7 +19,7 @@ from pydantic import BaseModel, Field
 from .config import WEB, host_key
 from .game import MAX_GUESS, Phase, Player, Refused, Room
 from .library import STAGES, Library, stage_image
-from .painter import Painter
+from .painter import BLOCKED_ON_PHOTOS, Painter
 from .scoring import Scorer, Target
 
 log = logging.getLogger("promptanary")
@@ -159,7 +161,7 @@ def join_base(request: Request) -> str:
 
 
 def deck_view() -> dict:
-    return {"cards": hall.library.cards(), "online": hall.painter.online, "waiting": hall.painter.waiting,
+    return {"cards": hall.library.cards(), "guests": hall.library.guests(), "online": hall.painter.online, "waiting": hall.painter.waiting,
             "error": hall.painter.last_error}
 
 
@@ -172,7 +174,8 @@ def deck() -> dict:
 def deck_picture(cid: str, key: str = "") -> FileResponse:
     if not hall.is_host(key):
         raise HTTPException(403)
-    if not (card := hall.library.card(cid)) or not card["has_image"]:
+    card = hall.library.card(cid)
+    if not (card and card["has_image"]) and not hall.library.guest(cid):
         raise HTTPException(404)
     return FileResponse(hall.library.image_path(cid), media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
 
@@ -185,15 +188,37 @@ class CardStatus(BaseModel):
     status: str = Field(pattern="^(approved|rejected|review)$")
 
 
+class NewPhoto(BaseModel):
+    caption: str = Field(min_length=3, max_length=90)
+    change: str = Field(min_length=3, max_length=300)
+    photo: str = Field(max_length=20_000_000)  # base64
+
+
+class Repaint(BaseModel):
+    change: str = Field("", max_length=300)
+
+
+def check_photo_words(*texts: str) -> None:
+    if any(BLOCKED_ON_PHOTOS.search(text) for text in texts):
+        raise HTTPException(422, "That's a photo of real people, so keep it something they'd laugh at too.")
+
+
 def paint_card(cid: str, prompt: str, seed: int) -> None:
     async def done(image: bytes | None) -> None:
+        if not hall.library.card(cid):
+            return  # deleted while it was being painted
         if image:
             await asyncio.to_thread(hall.library.save_image, cid, image, seed)
         else:
             hall.library.update(cid, status="failed")
 
+    card = hall.library.card(cid)
     hall.library.update(cid, status="painting")
-    hall.painter.paint(prompt, seed, done)
+    if card["photo"]:
+        change = f"{card['change'].rstrip('. ')}. Keep everyone's face the same and easy to recognize."
+        hall.painter.paint(change, seed, done, photo=hall.library.photo_path(cid).read_bytes())
+    else:
+        hall.painter.paint(prompt, seed, done)
 
 
 @app.post("/api/deck", dependencies=[Depends(host_only)])
@@ -207,6 +232,20 @@ async def add_prompts(body: NewPrompts) -> dict:
     return deck_view()
 
 
+@app.post("/api/deck/photos", dependencies=[Depends(host_only)])
+async def add_photo(body: NewPhoto) -> dict:
+    check_photo_words(body.caption, body.change)
+    try:
+        photo = base64.b64decode(body.photo, validate=True)
+        cid = await asyncio.to_thread(hall.library.add_photo, body.caption, body.change.strip(), photo)
+    except binascii.Error:
+        raise HTTPException(422, "That photo didn't arrive in one piece. Try again.") from None
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    paint_card(cid, body.caption, random.randrange(2**31))
+    return deck_view()
+
+
 @app.post("/api/deck/paint-missing", dependencies=[Depends(host_only)])
 async def paint_missing() -> dict:
     for card in hall.library.cards():
@@ -216,9 +255,12 @@ async def paint_missing() -> dict:
 
 
 @app.post("/api/deck/{cid}/repaint", dependencies=[Depends(host_only)])
-async def repaint(cid: str) -> dict:
+async def repaint(cid: str, body: Repaint | None = None) -> dict:
     if not (card := hall.library.card(cid)):
         raise HTTPException(404)
+    if card["photo"] and body and body.change.strip():
+        check_photo_words(body.change)
+        hall.library.update(cid, change=body.change.strip())
     paint_card(cid, card["prompt"], random.randrange(2**31))
     return deck_view()
 
@@ -234,6 +276,18 @@ def set_status(cid: str, body: CardStatus) -> dict:
 @app.delete("/api/deck/{cid}", dependencies=[Depends(host_only)])
 def delete_custom(cid: str) -> dict:
     hall.library.remove_custom(cid)
+    return deck_view()
+
+
+@app.post("/api/deck/guests/{gid}/keep", dependencies=[Depends(host_only)])
+def keep_guest(gid: str) -> dict:
+    hall.library.keep_guest(gid)
+    return deck_view()
+
+
+@app.delete("/api/deck/guests/{gid}", dependencies=[Depends(host_only)])
+def delete_guest(gid: str) -> dict:
+    hall.library.remove_guest(gid)
     return deck_view()
 
 
@@ -339,6 +393,8 @@ async def act(room: Room, player: Player | None, message: dict) -> None:
             return await room.guess(player, message.get("text", ""))
         if kind == "prompt":
             return room.submit_prompt(player, message.get("text", ""))
+        if kind == "rename":
+            return room.rename(player, message.get("text", ""))
         if room.captain != player.id:
             return
     # The TV and the first player to join can run the game.

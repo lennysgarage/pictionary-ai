@@ -2,38 +2,48 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { hostKey } from './live'
 import { Message } from './parts'
 
-interface Card { id: string; prompt: string; custom: boolean; status: string; seed: number; has_image: boolean }
-interface DeckState { cards: Card[]; online: boolean; waiting: number; error: string }
+interface Card { id: string; prompt: string; custom: boolean; status: string; seed: number; has_image: boolean; photo: boolean; change: string }
+interface Guest { id: string; prompt: string; author: string; at: number; played: number; in_deck: boolean }
+interface DeckState { cards: Card[]; guests: Guest[]; online: boolean; waiting: number; error: string }
 
 const TABS = [
   ['review', 'To check'], ['approved', 'In the game'], ['custom', 'Yours'], ['other', 'Not painted'], ['rejected', 'Left out'],
 ] as const
 type Tab = (typeof TABS)[number][0]
+type Call = (path?: string, method?: string, body?: object) => Promise<boolean>
 
 const inTab = (card: Card, tab: Tab) =>
   tab === 'custom' ? card.custom : tab === 'other' ? ['new', 'failed', 'painting'].includes(card.status) : card.status === tab
+
+const OFFLINE = "Can't reach the game server."
 
 export default function Deck() {
   const [key] = useState(hostKey)
   const [deck, setDeck] = useState<DeckState | null>(null)
   const [problem, setProblem] = useState('')
-  const [tab, setTab] = useState<Tab | null>(null)
+  const [tab, setTab] = useState<Tab | 'guests' | null>(null)
   const [text, setText] = useState('')
 
   const call = useCallback(async (path = '', method = 'GET', body?: object) => {
     try {
       const reply = await fetch(`/api/deck${path}`, { method, headers: { 'X-Host-Key': key, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
-      if (!reply.ok) return setProblem(reply.status === 403 ? 'Open the deck link that the launcher printed. It has the host key in it.' : `The server said no (${reply.status}).`)
-      setDeck(await reply.json())
-      setProblem('')
+      const answer = await reply.json()
+      if (reply.ok) {
+        setDeck(answer)
+        if (method !== 'GET') setProblem('')
+        return true
+      }
+      setProblem(reply.status === 403 ? 'Open the deck link that the launcher printed. It has the host key in it.' : typeof answer.detail === 'string' ? answer.detail : `The server said no (${reply.status}).`)
     } catch {
-      setProblem("Can't reach the game server.")
+      setProblem(OFFLINE)
     }
+    return false
   }, [key])
 
   useEffect(() => {
-    call()
-    const timer = setInterval(call, 2500)
+    const refresh = async () => { if (await call()) setProblem(now => (now === OFFLINE ? '' : now)) }
+    refresh()
+    const timer = setInterval(refresh, 2500)
     return () => clearInterval(timer)
   }, [call])
 
@@ -41,7 +51,7 @@ export default function Deck() {
 
   const count = (t: Tab) => deck.cards.filter(c => inTab(c, t)).length
   const current = tab ?? (count('review') ? 'review' : 'approved')
-  const cards = deck.cards.filter(c => inTab(c, current))
+  const cards = current === 'guests' ? [] : deck.cards.filter(c => inTab(c, current))
   const add = (event: FormEvent) => {
     event.preventDefault()
     const prompts = text.split('\n').map(p => p.trim()).filter(Boolean)
@@ -58,6 +68,7 @@ export default function Deck() {
         <p>{deck.waiting ? `Painting, ${deck.waiting} to go` : deck.online ? 'The image model is ready' : "The image model isn't running, so nothing new can be painted"}{deck.error && `. Last problem: ${deck.error}`}</p>
         {problem && <p className="problem" role="alert">{problem}</p>}
       </header>
+      <div className="adders">
       <form onSubmit={add}>
         <label htmlFor="prompts">Add your inside jokes, one per line. They stay on this computer.</label>
         <textarea id="prompts" rows={4} value={text} onChange={e => setText(e.target.value)} placeholder={'a goose stealing a birthday cake\ntwo raccoons arguing over a parking spot'} />
@@ -66,22 +77,130 @@ export default function Deck() {
           {count('other') > 0 && <button type="button" onClick={() => call('/paint-missing', 'POST')}>Paint {count('other')} missing</button>}
         </div>
       </form>
-      <nav>{TABS.map(([id, label]) => <button key={id} aria-pressed={current === id} onClick={() => setTab(id)}>{label} {count(id)}</button>)}</nav>
-      {!cards.length && <p>Nothing here.</p>}
+      <PhotoForm call={call} onAdded={() => setTab('custom')} />
+      </div>
+      <nav>{TABS.map(([id, label]) => <button key={id} aria-pressed={current === id} onClick={() => setTab(id)}>{label} {count(id)}</button>)}
+        <button aria-pressed={current === 'guests'} onClick={() => setTab('guests')}>Guest pictures {deck.guests.length}</button>
+      </nav>
+      {current === 'guests' ? <Guests guests={deck.guests} hostKey={key} call={call} /> : !cards.length && <p>Nothing here.</p>}
       <ul>
         {cards.map(card => (
           <li key={card.id}>
             {card.has_image ? <img loading="lazy" src={`/api/deck/${card.id}/picture?key=${encodeURIComponent(key)}&v=${card.seed}`} alt="" className={card.status === 'painting' ? 'busy' : ''} /> : <div className="blank">{card.status === 'painting' ? 'Painting…' : card.status === 'failed' ? "Didn't paint" : 'Not painted yet'}</div>}
             <p>{card.prompt}</p>
+            {card.photo && <Change card={card} call={call} />}
             <div className="row">
               {card.has_image && card.status !== 'approved' && <button className="solid" onClick={() => call(`/${card.id}`, 'PUT', { status: 'approved' })}>Use it</button>}
-              <button onClick={() => call(`/${card.id}/repaint`, 'POST')} disabled={card.status === 'painting'}>{card.has_image ? 'Repaint' : 'Paint'}</button>
-              {card.custom ? <button onClick={() => call(`/${card.id}`, 'DELETE')}>Delete</button>
+              {!card.photo && <button onClick={() => call(`/${card.id}/repaint`, 'POST')} disabled={card.status === 'painting'}>{card.has_image ? 'Repaint' : 'Paint'}</button>}
+              {card.custom ? <button onClick={() => (!card.photo || confirm('Delete this photo for good?')) && call(`/${card.id}`, 'DELETE')}>Delete</button>
                 : card.status !== 'rejected' && <button onClick={() => call(`/${card.id}`, 'PUT', { status: 'rejected' })}>Leave out</button>}
             </div>
           </li>
         ))}
       </ul>
     </main>
+  )
+}
+
+/** Shrinks a photo in the browser, which also turns iPhone photos into JPGs where the browser can open them. */
+async function shrink(file: File): Promise<string> {
+  const image = await createImageBitmap(file)
+  const scale = Math.min(1, 1600 / Math.max(image.width, image.height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(image.width * scale)
+  canvas.height = Math.round(image.height * scale)
+  canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height)
+  return canvas.toDataURL('image/jpeg', 0.92)
+}
+
+/** The model can't work out an edit from the caption alone, so it gets its own instruction. */
+function PhotoForm({ call, onAdded }: { call: Call; onAdded: () => void }) {
+  const [photo, setPhoto] = useState('')
+  const [added, setAdded] = useState(0) // a new file box after each photo
+  const [caption, setCaption] = useState('')
+  const [change, setChange] = useState('')
+  const [problem, setProblem] = useState('')
+  const pick = async (file?: File) => {
+    if (!file) return
+    setProblem('')
+    try {
+      setPhoto(await shrink(file))
+    } catch {
+      setPhoto('')
+      setProblem("This browser can't open that photo. Save it as a JPG or PNG first.")
+    }
+  }
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!(await call('/photos', 'POST', { caption, change, photo: photo.split(',')[1] }))) return
+    setAdded(n => n + 1)
+    setPhoto('')
+    setCaption('')
+    setChange('')
+    onAdded()
+  }
+  return (
+    <form onSubmit={submit}>
+      <label htmlFor="photo">Or change a photo of your friends. It stays on this computer too.</label>
+      <div className="photo">
+        {photo && <img src={photo} alt="The photo you picked" />}
+        <input key={added} id="photo" type="file" accept="image/*" onChange={e => pick(e.target.files?.[0])} />
+      </div>
+      {problem && <p className="problem" role="alert">{problem}</p>}
+      {photo && (
+        <>
+          <label htmlFor="caption">What people have to guess</label>
+          <input id="caption" value={caption} onChange={e => setCaption(e.target.value)} maxLength={90} placeholder="the boys playing mahjong" autoComplete="off" />
+          <label htmlFor="change">What the AI should change</label>
+          <input id="change" value={change} onChange={e => setChange(e.target.value)} maxLength={300} placeholder="Replace the poker table and chips with a mahjong table covered in tiles" autoComplete="off" />
+          <small>Say exactly what to swap. It doesn't know anyone by name, so to change one person, use a photo of just them.</small>
+          <div className="row"><button className="solid" disabled={caption.trim().length < 3 || change.trim().length < 3}>Add and paint</button></div>
+        </>
+      )}
+    </form>
+  )
+}
+
+function Change({ card, call }: { card: Card; call: Call }) {
+  const [change, setChange] = useState(card.change)
+  return (
+    <form onSubmit={event => { event.preventDefault(); call(`/${card.id}/repaint`, 'POST', { change }) }}>
+      <textarea rows={2} value={change} onChange={e => setChange(e.target.value)} maxLength={300} aria-label="What the AI should change" />
+      <div className="row"><button disabled={card.status === 'painting' || change.trim().length < 3}>Change it again</button></div>
+    </form>
+  )
+}
+
+/** What guests wrote for the bonus rounds. The host plays too, so anything that hasn't
+    been played stays covered until they ask to see it. */
+function Guests({ guests, hostKey, call }: { guests: Guest[]; hostKey: string; call: Call }) {
+  const [peeked, setPeeked] = useState<string[]>([])
+  if (!guests.length) return <p>When guests write bonus prompts, their pictures show up here.</p>
+  return (
+    <ul>
+      {guests.map(guest => {
+        const src = `/api/deck/${guest.id}/picture?key=${encodeURIComponent(hostKey)}`
+        const by = [guest.author && `By ${guest.author}`, new Date(guest.at * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })].filter(Boolean).join(', ')
+        if (!guest.played && !peeked.includes(guest.id)) {
+          return (
+            <li key={guest.id}>
+              <div className="blank">Not played yet</div>
+              <p>Hidden so it doesn't spoil the bonus round<small>{by}</small></p>
+              <div className="row"><button onClick={() => setPeeked(ids => [...ids, guest.id])}>Show it anyway</button></div>
+            </li>
+          )
+        }
+        return (
+          <li key={guest.id}>
+            <a href={src} target="_blank" rel="noreferrer" title="Open full size"><img loading="lazy" src={src} alt={guest.prompt || 'A guest picture'} /></a>
+            <p>{guest.prompt || 'The prompt for this one wasn\'t saved'}<small>{by}</small></p>
+            <div className="row">
+              {guest.in_deck ? <button disabled>In the deck</button> : guest.prompt && <button className="solid" onClick={() => call(`/guests/${guest.id}/keep`, 'POST')}>Add to the deck</button>}
+              <button onClick={() => confirm('Delete this picture for good?') && call(`/guests/${guest.id}`, 'DELETE')}>Delete</button>
+            </div>
+          </li>
+        )
+      })}
+    </ul>
   )
 }

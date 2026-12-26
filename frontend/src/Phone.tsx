@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useRoom } from './live'
-import { heat, Message, Meter, Picture, rankOf, tint, useCountdown } from './parts'
+import { Badge, heat, Message, Meter, Picture, rankOf, tint, useCountdown, Who } from './parts'
 import { Practice } from './Tutorial'
 import type { Game, Me, Side } from './types'
 
@@ -18,8 +18,10 @@ export function Phone({ code, name, onLeave }: { code: string; name?: string; on
   return (
     <main className={`phone ${game.phase}`} style={tint(side)}>
       <header>
-        <strong>{me.name}</strong>
-        {side && game.settings.teams && <span>{side.name}</span>}
+        <div>
+          <strong>{me.name}</strong>
+          {side && game.settings.teams && game.phase !== 'lobby' && <span>Team: {side.name}</span>}
+        </div>
         <b>{(side?.score ?? 0).toLocaleString()}</b>
       </header>
       {!online && <p className="offline" role="status">Reconnecting. Your score is safe.</p>}
@@ -40,11 +42,9 @@ function Lobby({ game, me, side, send }: Props) {
     <>
       <section className="hero">
         <h2>You're in</h2>
-        {game.settings.teams && side && (
-          <p>{me.mates.length ? <>You're with {me.mates.map(m => m.name).join(' and ')}. Go sit together.</> : 'Teammates will show up here.'}</p>
-        )}
         <button onClick={() => setLearning(true)}>How to play</button>
       </section>
+      {game.settings.teams && side && <Team side={side} me={me} send={send} />}
       {game.settings.bonus > 0 && <WritePrompt game={game} me={me} send={send} />}
       {me.captain && (
         <section className="captain">
@@ -56,6 +56,29 @@ function Lobby({ game, me, side, send }: Props) {
         </section>
       )}
     </>
+  )
+}
+
+function Team({ side, me, send }: { side: Side; me: Me; send: Send }) {
+  const [name, setName] = useState<string | null>(null)
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (name?.trim()) send('rename', { text: name })
+    setName(null)
+  }
+  return (
+    <section className="card team">
+      {name === null ? (
+        <div className="title"><h3>{side.name}</h3><button onClick={() => setName(side.name)}>Rename</button></div>
+      ) : (
+        <form className="title" onSubmit={submit}>
+          <input value={name} onChange={e => setName(e.target.value)} onFocus={e => e.target.select()} maxLength={20} autoFocus autoComplete="off" enterKeyHint="done" aria-label="Team name" />
+          <button className="solid" disabled={!name.trim()}>Save</button>
+        </form>
+      )}
+      <Who names={side.members} me={me.name} />
+      {!me.mates.length && <p>Teammates will pop up here.</p>}
+    </section>
   )
 }
 
@@ -129,7 +152,7 @@ function Guessing({ game, me, send }: Props) {
               <li key={me.guesses.length - i + g.text}><span>{g.text}</span><b>{g.similarity}%</b><Meter value={g.similarity} />{i === 0 && <em>{heat(g.similarity)}</em>}</li>
             ))}
             {me.mates.filter(m => m.guess).map(m => (
-              <li key={m.name} className="mate"><span>{m.name}: {m.guess!.text}</span><b>{m.guess!.similarity}%</b><Meter value={m.guess!.similarity} /></li>
+              <li key={m.name} className="mate"><span><Badge name={m.name} />{m.name}: {m.guess!.text}</span><b>{m.guess!.similarity}%</b><Meter value={m.guess!.similarity} /></li>
             ))}
           </ul>
         </>

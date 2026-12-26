@@ -22,15 +22,20 @@ from .scoring import NAILED, Scorer, Target, points
 
 log = logging.getLogger("promptanary.game")
 
-SHARP_BY = 0.6  # the picture is fully sharp after this share of the round
+SHARP_BY = 0.45  # the picture is fully sharp after this share of the round
 GUESS_GAP = 0.7  # seconds between guesses from one player
 MAX_GUESS = 90
 MAX_PROMPT = 90
+MAX_TEAM_NAME = 20
 TEAM_NAMES = [
     "Disco Raccoons", "Feral Interns", "Soup Enthusiasts", "Midnight Geese", "Loose Cannons", "Couch Goblins",
     "Snack Cartel", "Velvet Moose", "Rogue Pigeons", "Champagne Problems", "Unpaid Actors", "Spicy Accountants",
     "Glitter Bandits", "Karaoke Lawyers", "Suspicious Llamas", "Tactical Ducks", "Lost Tourists", "Chaos Librarians",
 ]
+
+
+def tidy(text: str, limit: int) -> str:
+    return " ".join("".join(c for c in str(text) if c.isprintable()).split())[:limit].strip()
 
 
 class Phase(StrEnum):
@@ -95,6 +100,7 @@ class Submission:
     ready: bool = False
     failed: bool = False
     used: bool = False
+    image: str = ""  # set once it's painted
 
 
 @dataclass
@@ -147,7 +153,7 @@ class Room:
     def join(self, name: str, token: str = "") -> Player:
         if player := self.by_token(token):
             return player
-        name = " ".join("".join(c for c in name if c.isprintable()).split())[:16]
+        name = tidy(name, 16)
         if not name:
             raise Refused("Type your name first.")
         same = next((p for p in self.players.values() if p.name.casefold() == name.casefold()), None)
@@ -188,6 +194,18 @@ class Room:
     def team_name(self) -> str:
         used = {s.name for s in self.sides.values()}
         return random.choice([n for n in TEAM_NAMES if n not in used] or [f"Team {len(used) + 1}"])
+
+    def rename(self, player: Player, text: str) -> None:
+        """Anyone can rename their own team in the lobby. Shuffling deals new teams, so it resets names."""
+        side, name = self.sides.get(player.side), tidy(text, MAX_TEAM_NAME)
+        if not side or not self.settings.teams or self.phase is not Phase.LOBBY:
+            return
+        if not name:
+            raise Refused("Type a team name first.")
+        if any(s is not side and s.name.casefold() == name.casefold() for s in self.sides.values()):
+            raise Refused(f"There's already a team called {name}.")
+        side.name = name
+        self.changed()
 
     def seat(self, player: Player) -> None:
         """Put someone on the smallest team with space, or on a new one."""
@@ -259,6 +277,8 @@ class Room:
             raise Refused("Give us at least two words.")
         if BLOCKED.search(text):
             raise Refused("Keep it something you'd show everyone's parents.")
+        if (old := self.submissions.get(player.id)) and old.image and not old.used:
+            self.library.remove_guest(old.image)  # they changed their mind before anyone saw it
         entry = Submission(text)
         self.submissions[player.id] = entry
 
@@ -266,7 +286,7 @@ class Room:
             if self.submissions.get(player.id) is not entry:
                 return  # they wrote a different one since
             if image:
-                self.library.image_path(self.guest_image(player.id)).write_bytes(image)
+                entry.image = self.library.save_guest(self.code, image, text, player.name)
                 entry.ready = True
             else:
                 entry.failed = True
@@ -274,9 +294,6 @@ class Room:
 
         self.painter.paint(text, random.randrange(2**31), done, urgent=True)
         self.changed()
-
-    def guest_image(self, pid: str) -> str:
-        return f"guest-{self.code}-{pid}"
 
     # -- guessing
 
@@ -393,14 +410,16 @@ class Room:
             entry = self.submissions[pid]
             entry.used = True
             target = await asyncio.to_thread(self.scorer.target, entry.prompt)
-            await self.play(Round(number, entry.prompt, self.guest_image(pid), target, pid, self.players[pid].name))
+            self.library.guest_played(entry.image)
+            await self.play(Round(number, entry.prompt, entry.image, target, pid, self.players[pid].name))
         self.total = number
         self.awards = self.give_awards()
         self.phase, self.duration = Phase.FINAL, 0
         self.changed()
 
     def pick_author(self) -> str | None:
-        ready = [pid for pid, s in self.submissions.items() if s.ready and not s.used and pid in self.players]
+        ready = [pid for pid, s in self.submissions.items() if s.ready and not s.used and pid in self.players
+                 and self.library.image_path(s.image).exists()]  # the host can delete them on the deck page
         # Someone else has to be left to guess it.
         ready = [pid for pid in ready if any(p.side != self.players[pid].side for p in self.players.values() if p.connected)]
         return random.choice(ready) if ready else None
@@ -454,7 +473,7 @@ class Room:
         for g in self.history:
             counts[g["player"]] = counts.get(g["player"], 0) + 1
         busy = max(counts, key=counts.__getitem__)
-        awards.append({"title": "Never stopped typing", "player": busy, "detail": f"{counts[busy]} guesses"})
+        awards.append({"title": "Never stopped typing", "player": busy, "detail": f"{counts[busy]} {'guess' if counts[busy] == 1 else 'guesses'}"})
         return awards
 
     def back_to_lobby(self) -> None:

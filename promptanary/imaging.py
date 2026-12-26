@@ -4,6 +4,7 @@ It runs as its own process so that running out of GPU memory can't take the game
 Run with: uvicorn promptanary.imaging:app --port 8011
 """
 import asyncio
+import base64
 import contextlib
 import io
 import logging
@@ -57,12 +58,16 @@ class Artist:
         self.pipe = load_pipeline()
         self.paint("a paper boat on a pond", 1)  # the first picture is slow, so get it out of the way
 
-    def paint(self, prompt: str, seed: int) -> bytes:
+    def paint(self, prompt: str, seed: int, photo: bytes = b"") -> bytes:
         import torch
+        from PIL import Image
+
+        source = Image.open(io.BytesIO(photo)).convert("RGB") if photo else None
+        width, height = source.size if source else (SIZE, SIZE)
 
         with self.lock, torch.inference_mode():
             image = self.pipe(
-                prompt=prompt, height=SIZE, width=SIZE, num_inference_steps=STEPS, guidance_scale=1.0,
+                image=source, prompt=prompt, height=height, width=width, num_inference_steps=STEPS, guidance_scale=1.0,
                 generator=torch.Generator("cuda").manual_seed(seed),
             ).images[0]
         out = io.BytesIO()
@@ -86,6 +91,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 class Job(BaseModel):
     prompt: str = Field(min_length=1, max_length=400)
     seed: int = 0
+    photo: str = ""  # base64, when there's a photo to edit
 
 
 @app.get("/health")
@@ -97,4 +103,4 @@ async def health() -> dict:
 async def generate(job: Job) -> Response:
     if artist.pipe is None:
         raise HTTPException(503, "The model is still loading.")
-    return Response(await asyncio.to_thread(artist.paint, job.prompt, job.seed), media_type="image/webp")
+    return Response(await asyncio.to_thread(artist.paint, job.prompt, job.seed, base64.b64decode(job.photo)), media_type="image/webp")

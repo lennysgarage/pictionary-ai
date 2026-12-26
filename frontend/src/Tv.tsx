@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { hostKey, useRoom } from './live'
-import { Message, Meter, Picture, rankOf, tint, useCountdown, Wordmark } from './parts'
+import { Badge, Message, Meter, Picture, rankOf, tint, useCountdown, Who, Wordmark } from './parts'
 import { ordinal } from './Phone'
 import { Demo } from './Tutorial'
-import type { Game, Settings } from './types'
+import type { Game, Settings, Side } from './types'
 
 type Send = (type: string, extra?: object) => void
 const ROOM = 'promptanary.tv'
@@ -72,13 +72,13 @@ function Lobby({ game, send }: { game: Game; send: Send }) {
         <p className="roomcode" aria-label="Room code">{game.code}</p>
       </section>
       <section className="crowd">
-        <h2>{players.length ? `${players.length} ${players.length === 1 ? 'person is' : 'people are'} in` : 'Waiting for the first player'}</h2>
-        <ul className={`teams ${game.sides.length > 8 ? 'many' : ''}`}>
+        <h2>{players.length ? `${players.length} ${players.length === 1 ? 'player' : 'players'}` : 'Waiting for the first player'}</h2>
+        <ul className={`teams ${game.sides.length > 12 ? 'many crammed' : game.sides.length > 4 ? 'many' : ''}`}>
           {game.sides.map(side => (
             <li key={side.id} style={tint(side)}>
               {settings.teams && <strong>{side.name}</strong>}
               {players.filter(p => p.side === side.id).map(p => (
-                <button key={p.id} className={p.connected ? '' : 'away'} title={`Remove ${p.name}`} onClick={() => confirm(`Remove ${p.name}?`) && send('kick', { id: p.id })}>{p.name}</button>
+                <button key={p.id} className={`chip ${p.connected ? '' : 'away'}`} title={`Remove ${p.name}`} onClick={() => confirm(`Remove ${p.name}?`) && send('kick', { id: p.id })}><Badge name={p.name} />{p.name}</button>
               ))}
             </li>
           ))}
@@ -107,11 +107,18 @@ function Pick({ value, options, onPick }: { value: number; options: number[]; on
   return <select value={value} onChange={e => onPick(Number(e.target.value))}>{all.map(n => <option key={n} value={n}>{n === 1 && options[0] === 1 ? '1 (no teams)' : n}</option>)}</select>
 }
 
+/** A team with its players underneath, since people look for their own name. */
+function SideName({ side, players, short }: { side: Side; players: boolean; short?: boolean }) {
+  return <><span>{side.name}</span>{players && (short ? <span className="who">{side.members.map(name => <Badge key={name} name={name} />)}</span> : <Who names={side.members} />)}</>
+}
+
 function Play({ game, send }: { game: Game; send: Send }) {
   const round = game.round!
   const reveal = game.phase === 'reveal'
   const { seconds, share } = useCountdown(game)
   // Live progress during the round, standings at the reveal.
+  const players = game.settings.teams && game.sides.length <= 10 // more than that and teams fall off the bottom
+  const short = reveal || (round.bonus && game.sides.length > 6)
   const sides = reveal ? game.sides : [...game.sides].sort((a, b) => b.similarity - a.similarity)
   return (
     <>
@@ -134,10 +141,10 @@ function Play({ game, send }: { game: Game; send: Send }) {
             <p>{round.words} words{round.bonus && ', double points'}</p>
           </div>
         )}
-        <ol className={`board ${sides.length > (reveal ? 5 : 9) ? 'many' : ''}`}>
+        <ol className={`board ${sides.length > 10 ? 'many crammed' : sides.length > (reveal ? 3 : 4) ? 'many' : ''}`}>
           {sides.map(side => (
             <li key={side.id} style={tint(side)} className={side.online ? '' : 'away'}>
-              <span>{side.name}</span>
+              <SideName side={side} players={players} short={short} />
               {reveal ? <><em>{side.gained > 0 && `+${side.gained}`}</em><b>{side.score.toLocaleString()}</b></> : <><Meter value={side.similarity} /><b>{side.similarity || ''}{side.similarity > 0 && '%'}</b></>}
             </li>
           ))}
@@ -159,13 +166,13 @@ function Final({ game, send }: { game: Game; send: Send }) {
     <>
       <section className="winner" style={tint(first)}>
         <p>{rest[0]?.score === first?.score ? 'Tied for first' : game.settings.teams ? 'Winning team' : 'Winner'}</p>
-        <h1 style={{ fontSize: `calc(var(--u) * ${Math.min(7, 48 / longest)})` }}>{first?.name}</h1>
-        {game.settings.teams && <h2>{first?.members.join(', ')}</h2>}
+        <h1 style={{ fontSize: `calc(var(--u) * ${Math.min(7, 43 / longest)})` }}>{first?.name}</h1>
+        {game.settings.teams && <Who names={first?.members ?? []} />}
         <p className="score">{first?.score.toLocaleString()}</p>
       </section>
       <section className="side">
-        <ol className={`board ${rest.length > 9 ? 'many' : ''}`}>
-          {rest.map(side => <li key={side.id} style={tint(side)}><i>{ordinal(rankOf(game, side))}</i><span>{side.name}</span><b>{side.score.toLocaleString()}</b></li>)}
+        <ol className={`board ${rest.length > 4 ? 'many' : ''}`}>
+          {rest.map(side => <li key={side.id} style={tint(side)}><i>{ordinal(rankOf(game, side))}</i><SideName side={side} players={game.settings.teams && rest.length <= 8} /><b>{side.score.toLocaleString()}</b></li>)}
         </ol>
         <dl className="awards">
           {game.awards.map(a => <div key={a.title}><dt>{a.title}</dt><dd><b>{a.player}</b> {a.detail}</dd></div>)}
