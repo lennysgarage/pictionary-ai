@@ -40,12 +40,153 @@ def next_state(socket, want=lambda s: True):
 
 
 @pytest.mark.parametrize("method,path", [
-    ("POST", "/api/rooms"), ("GET", "/api/deck"), ("POST", "/api/deck"), ("PUT", "/api/public-url"),
+    ("GET", "/api/deck"), ("POST", "/api/deck"), ("PUT", "/api/public-url"),
     ("POST", "/api/deck/guests/x/keep"), ("DELETE", "/api/deck/guests/x"), ("POST", "/api/deck/photos"), ("POST", "/api/deck/paint-missing"), ("POST", "/api/deck/x/repaint"), ("PUT", "/api/deck/x/words"), ("DELETE", "/api/deck/x"),
 ])
 def test_guests_cannot_reach_the_hosts_pages(client, method, path):
     assert client.request(method, path).status_code == 403
     assert client.request(method, path, headers={"X-Host-Key": "wrong"}).status_code == 403
+
+
+def add_private_picture(library):
+    picture = library.image_path(library.playable()[0]["id"]).read_bytes()
+    cid = library.add("our friends at the cottage")
+    library.save_image(cid, picture, 1)
+    library.update(cid, status="approved")
+    return cid
+
+
+def open_lobby(client, headers=None):
+    reply = client.post("/api/rooms", headers=headers)
+    assert reply.status_code == 200
+    return reply.json()
+
+
+def test_anyone_can_open_a_lobby_but_only_the_host_gets_private_pictures(client, library):
+    private, general = add_private_picture(library), len(library.playable()) - 1
+    ours, theirs = open_lobby(client, HOST), open_lobby(client)
+    rooms = app_module.hall.rooms
+    assert not rooms[ours["code"]].general and rooms[theirs["code"]].general
+    assert client.post("/api/rooms", headers={"X-Host-Key": "wrong"}).status_code == 403  # not quietly a general one
+    assert private in [c["id"] for c in library.draw(20)]
+    assert private not in [c["id"] for c in library.draw(20, general=True)]
+
+    with client.websocket_connect("/ws") as tv, client.websocket_connect("/ws") as guest:
+        tv.send_json({"role": "tv", **theirs})
+        state = next_state(tv)
+        assert state["general"] and state["deck"] == general and state["settings"]["bonus"] == 0
+        guest.send_json({"role": "player", "code": theirs["code"], "name": "Ana"})
+        guest.receive_json()
+        assert next_state(guest)["tv"]
+        tv.send_json({"type": "settings", "values": {"bonus": 3, "rounds": 20}})
+        state = next_state(tv, lambda s: s["settings"]["rounds"] == 20)
+        assert state["settings"]["bonus"] == 0  # nobody else gets to use the GPU
+        guest.send_json({"type": "prompt", "text": "a free picture please"})
+        time.sleep(0.2)
+        assert not app_module.hall.painter.jobs
+        tv.send_json({"type": "start"})
+        for number in range(1, general + 1):
+            next_state(tv, lambda s: s["phase"] == "round" and s["round"]["number"] == number)
+            assert rooms[theirs["code"]].round.image != private
+            tv.send_json({"type": "skip"})
+            assert next_state(tv, lambda s: s["phase"] == "reveal")["round"]["total"] == general
+            tv.send_json({"type": "skip"})
+        next_state(tv, lambda s: s["phase"] == "final")
+    assert not any(c["played"] for c in library.cards())  # the host's own games still start fresh
+
+
+def test_a_lobby_key_only_runs_its_own_lobby(client):
+    ours, theirs = open_lobby(client, HOST), open_lobby(client)
+    assert client.get("/api/deck", headers={"X-Host-Key": theirs["key"]}).status_code == 403
+    for code, key, allowed in [(ours["code"], theirs["key"], False), (theirs["code"], "", False), (theirs["code"], "é", False),
+                               (theirs["code"], theirs["key"], True), (theirs["code"], "secret", True)]:
+        with client.websocket_connect("/ws") as tv:
+            tv.send_json({"role": "tv", "code": code, "key": key})
+            assert tv.receive_json()["type"] == ("state" if allowed else "gone")
+
+
+def test_closing_a_lobby_tells_everyone(client):
+    lobby = open_lobby(client)
+    with client.websocket_connect("/ws") as tv, client.websocket_connect("/ws") as guest:
+        tv.send_json({"role": "tv", **lobby})
+        guest.send_json({"role": "player", "code": lobby["code"], "name": "Ana"})
+        next_state(tv, lambda s: s["count"] == 1)
+        guest.send_json({"type": "close"})  # the first player runs the game, but can't end it for everyone
+        tv.send_json({"type": "start"})
+        next_state(tv, lambda s: s["phase"] == "round")
+        tv.send_json({"type": "close"})
+        while (message := guest.receive_json())["type"] != "gone":
+            pass
+        assert "new code" in message["message"]
+    assert client.get(f"/api/rooms/{lobby['code']}").status_code == 404
+
+
+def test_open_lobbies_are_limited_and_empty_ones_close(client):
+    rooms, app_module.hall.new_lobbies.most = app_module.hall.rooms, 100
+    lobbies = [open_lobby(client)["code"] for _ in range(app_module.MAX_GENERAL)]
+    full = client.post("/api/rooms")
+    assert full.status_code == 503 and "Try again" in full.json()["detail"]
+    ours = open_lobby(client, HOST)["code"]  # strangers can't lock the host out
+
+    rooms[lobbies[0]].join("Ana")
+    for room in rooms.values():
+        room.touched -= 120
+    fresh = open_lobby(client)["code"]
+    assert set(rooms) == {lobbies[0], ours, fresh}  # nobody had joined the others
+    rooms[lobbies[0]].touched -= app_module.GENERAL_LIFETIME
+    open_lobby(client)
+    assert lobbies[0] not in rooms and ours in rooms
+
+
+def test_a_forgotten_lobby_makes_way_for_a_new_one(client, monkeypatch):
+    monkeypatch.setattr(app_module, "MAX_GENERAL", 1)
+    lobby = open_lobby(client)
+    with client.websocket_connect("/ws") as tv:
+        tv.send_json({"role": "tv", **lobby})
+        next_state(tv)
+        assert client.post("/api/rooms").status_code == 503
+        app_module.hall.rooms[lobby["code"]].touched -= app_module.GENERAL_LIFETIME
+        open_lobby(client)
+        assert tv.receive_json()["type"] == "gone"
+
+
+def test_one_network_cannot_open_lobbies_forever(client):
+    for _ in range(app_module.NEW_LOBBIES):
+        open_lobby(client)
+    assert client.post("/api/rooms").status_code == 503
+    open_lobby(client, HOST)
+
+
+def say_hello(client, **hello):
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"role": "player", **hello})
+        return socket.receive_json()
+
+
+def test_codes_cannot_be_guessed_one_after_another(client):
+    code = open_lobby(client, HOST)["code"]
+    with client.websocket_connect("/ws") as seated:
+        seated.send_json({"role": "player", "code": code, "name": "Ana"})
+        token = seated.receive_json()["token"]
+    for n in range(app_module.WRONG_CODES):
+        assert (say_hello(client, code="AAAA", name="x")["type"] == "gone") if n % 2 else client.get("/api/rooms/AAAA").status_code == 404
+    # Now even the right code says nothing, but people who are already in can still come back.
+    assert client.get(f"/api/rooms/{code}").status_code == 429
+    assert say_hello(client, code=code, name="Theo") == {"type": "gone", "message": app_module.SLOW_DOWN}
+    assert say_hello(client, code=code, name="Ana", token=token)["type"] == "welcome"
+
+
+def test_a_bad_seat_or_key_does_not_reveal_which_codes_are_real(client):
+    code = open_lobby(client)["code"]
+    for hello in ({"token": "old"}, {"token": "old", "name": "x"}, {"token": "é"}, {}, {"role": "tv", "key": "wrong"}):
+        assert say_hello(client, code=code, **hello) == say_hello(client, code="AAAA", **hello)
+    assert not app_module.hall.wrong_codes.times  # so phones coming back after a restart don't use up the limit
+
+
+def test_limits_count_a_whole_ipv6_home_as_one():
+    limit = app_module.Limit(2)
+    limit.count("2001:db8:1:2::1"), limit.count("2001:db8:1:2:ffff::9")
+    assert limit.reached("2001:db8:1:2::5") and not limit.reached("2001:db8:1:3::5") and not limit.reached("203.0.113.5")
 
 
 def test_deck_pictures_need_the_key(client, library):
@@ -178,7 +319,8 @@ def test_host_can_reword_a_photo_while_it_paints(client, library):
 def test_qr_code_stands_alone_as_an_image(client):
     code = client.post("/api/rooms", headers=HOST).json()["code"]
     client.put("/api/public-url", headers=HOST, json={"url": "https://party.example"})
-    reply = client.get(f"/api/qr/{code}")
+    assert client.get(f"/api/qr/{code}").status_code == 404  # would tell strangers which codes are real
+    reply = client.get(f"/api/qr/{code}?ticket={app_module.hall.rooms[code].ticket}")
     assert reply.headers["content-type"] == "image/svg+xml"
     assert 'xmlns="http://www.w3.org/2000/svg"' in reply.text  # browsers refuse it in <img> otherwise
 
@@ -217,12 +359,14 @@ def test_sharp_picture_is_locked_until_its_time(client):
         tv.send_json({"type": "start"})
         state = next_state(guest, lambda s: s["phase"] == "round")
         assert state["round"]["prompt"] is None
-        assert client.get(f"/api/rooms/{code}/picture/1/0").status_code == 200
-        assert client.get(f"/api/rooms/{code}/picture/1/4").status_code == 404
-        assert client.get(f"/api/rooms/{code}/picture/2/0").status_code == 404
+        ticket = f"?ticket={state['ticket']}"
+        assert client.get(f"/api/rooms/{code}/picture/1/0{ticket}").status_code == 200
+        assert client.get(f"/api/rooms/{code}/picture/1/0").status_code == 404  # only for people in the lobby
+        assert client.get(f"/api/rooms/{code}/picture/1/4{ticket}").status_code == 404
+        assert client.get(f"/api/rooms/{code}/picture/2/0{ticket}").status_code == 404
         tv.send_json({"type": "skip"})
         assert next_state(guest, lambda s: s["phase"] == "reveal")["round"]["prompt"]
-        assert client.get(f"/api/rooms/{code}/picture/1/4").status_code == 200
+        assert client.get(f"/api/rooms/{code}/picture/1/4{ticket}").status_code == 200
 
 
 def test_broken_messages_do_not_break_the_server(client):

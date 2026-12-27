@@ -102,15 +102,17 @@ class Library:
         cid = self.current(cid)
         return next((c for c in self.cards() if c["id"] == cid), None)
 
-    def playable(self) -> list[dict]:
-        return [c for c in self.cards() if c["status"] == "approved" and c["has_image"]]
+    def playable(self, general: bool = False) -> list[dict]:
+        """With `general`, only the tracked decks. The host's own prompts and photos are private."""
+        return [c for c in self.cards() if c["status"] == "approved" and c["has_image"] and not (general and c["custom"])]
 
-    def draw(self, count: int) -> list[dict]:
+    def draw(self, count: int, general: bool = False, seen: dict[str, float] | None = None) -> list[dict]:
         """Least recently played first, so a second game doesn't repeat the first.
-        Your own prompts go ahead of the general ones, up to half the game."""
-        fresh = self.playable()
+        Your own prompts go ahead of the general ones, up to half the game.
+        `seen` replaces the saved history, for lobbies that shouldn't use up the host's pictures."""
+        fresh = self.playable(general)
         random.shuffle(fresh)
-        fresh.sort(key=lambda c: c["played"])
+        fresh.sort(key=lambda c: c["played"] if seen is None else seen.get(c["id"], 0))
         custom = [c for c in fresh if c["custom"]][: (count + 1) // 2]
         general = [c for c in fresh if c not in custom]
         hand = custom + general[: count - len(custom)]

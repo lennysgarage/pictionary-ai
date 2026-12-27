@@ -35,21 +35,21 @@ export function useCountdown(game: Game): { seconds: number; share: number } {
 /** The mosaic. The next stage is loaded before it's shown, so the picture never blinks. */
 export function Picture({ game }: { game: Game }) {
   const round = game.round!
-  const src = `/api/rooms/${game.code}/picture/${round.number}/${round.stage}${game.me ? '?phone=1' : ''}`
-  const [shown, setShown] = useState({ src: '', number: 0, sharp: false })
+  const src = `/api/rooms/${game.code}/picture/${round.number}/${round.stage}?game=${round.game}&ticket=${game.ticket}${game.me ? '&phone=1' : ''}`
+  const [shown, setShown] = useState({ src: '', number: 0, game: 0, sharp: false })
   const latest = useRef(src)
   useEffect(() => {
     latest.current = src
     let tries = 0
     const load = () => {
       const image = new Image()
-      image.onload = () => latest.current === src && setShown({ src, number: round.number, sharp: round.stage === round.stages - 1 })
+      image.onload = () => latest.current === src && setShown({ src, number: round.number, game: round.game, sharp: round.stage === round.stages - 1 })
       image.onerror = () => latest.current === src && tries++ < 4 && setTimeout(load, 400)
       image.src = src
     }
     load()
-  }, [src, round.number, round.stage, round.stages])
-  const current = shown.number === round.number
+  }, [src, round.game, round.number, round.stage, round.stages])
+  const current = shown.number === round.number && shown.game === round.game
   return (
     <div className="picture">
       {current && <img src={shown.src} alt={round.prompt ?? 'The mystery picture'} className={shown.sharp ? '' : 'mosaic'} draggable={false} />}

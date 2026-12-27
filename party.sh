@@ -73,6 +73,7 @@ cat <<EOF
   TV (open on this computer)   http://localhost:$port/tv?key=$key
   Deck (check the pictures)    http://localhost:$port/deck?key=$key
   Guests                       scan the code on the TV${public:+, or go to $public}
+                               They can also create their own lobby there, with the general deck only.
 
   Keep the key to yourself. The image model takes a minute to load.
   Ctrl+C stops everything.

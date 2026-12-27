@@ -30,6 +30,8 @@ export interface Settings {
 }
 
 export interface Round {
+  /** Counts games in this lobby, since round numbers start over. */
+  game: number
   number: number
   total: number
   stage: number
@@ -55,11 +57,17 @@ export interface Me {
 
 export interface Game {
   code: string
+  /** Shows the server this page is in the lobby, for pictures and the QR code. */
+  ticket: string
   phase: Phase
   paused: boolean
   remaining: number
   duration: number
   settings: Settings
+  /** Opened without the host key: the general deck only, and no bonus rounds. */
+  general: boolean
+  tv: boolean
+  count: number
   deck: number
   takingPrompts: boolean
   bonusReady: number
