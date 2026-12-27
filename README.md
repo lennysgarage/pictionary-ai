@@ -14,6 +14,7 @@ It prints a TV link and a deck link, and guests scan the QR code on the TV. The 
 - New to the game? "How to play" on the TV plays a 30-second demo for the room. On a phone it opens a practice round with real scores.
 - On the TV: `F` for full screen, space to pause, `→` to skip. The first person to join can also start, pause and skip from their phone.
 - Phones that lock or lose signal rejoin with their score. If someone switches browsers, they get their seat back by typing the same name.
+- Click the address on the TV to copy the link.
 - "Play again" keeps everyone in the same lobby. "New lobby" closes it and opens one with a new code.
 - Logs are in `data/logs`.
 
