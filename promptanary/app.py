@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import WEB, host_key
+from .config import MAX_LOBBIES, WEB, host_key
 from .game import MAX_GUESS, Phase, Player, Refused, Room
 from .library import STAGES, Library, stage_image
 from .painter import BLOCKED_ON_PHOTOS, Painter
@@ -26,10 +26,10 @@ from .scoring import Scorer, Target
 log = logging.getLogger("promptanary")
 CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ"  # no vowels, so no accidental words
 ROOM_LIFETIME = 8 * 3600
-# Anyone can open a lobby, so those are limited and don't hang around once everyone has left.
-MAX_GENERAL = 20
+# Anyone can open a lobby, so those are limited (MAX_LOBBIES) and don't hang around once everyone has left.
 GENERAL_LIFETIME = 30 * 60
 UNUSED_LIFETIME = 60  # nobody ever joined
+ABANDONED = 3 * 60  # everyone has left, and someone else needs the slot
 # Per network, because a whole party can share one address. Codes are short enough to guess otherwise.
 WRONG_CODES = 30
 NEW_LOBBIES = 10
@@ -93,12 +93,12 @@ class Hall:
             lifetime = ROOM_LIFETIME if not room.general else GENERAL_LIFETIME if room.players else UNUSED_LIFETIME
             if not room.listeners and now - room.touched > lifetime:
                 self.close_room(room, "That lobby has closed.")
-        if general and len(others := [room for room in self.rooms.values() if room.general]) >= MAX_GENERAL:
+        if general and len(others := [room for room in self.rooms.values() if room.general]) >= MAX_LOBBIES:
             # Someone's forgotten tab can stay open for days, but not at the cost of a new game.
-            idlest = min(others, key=lambda room: room.touched)
-            if now - idlest.touched < GENERAL_LIFETIME:
+            idle = [room for room in others if now - room.touched >= (GENERAL_LIFETIME if room.listeners else ABANDONED)]
+            if not idle:
                 raise Refused("A lot of lobbies are open right now. Try again in a few minutes.")
-            self.close_room(idlest, "This lobby closed because nothing was happening in it.")
+            self.close_room(min(idle, key=lambda room: room.touched), "This lobby closed because nothing was happening in it.")
         while (code := "".join(random.choices(CODE_LETTERS, k=4))) in self.rooms:
             pass
         room = self.rooms[code] = Room(code, self.library, self.scorer, self.painter, general)
@@ -470,6 +470,7 @@ async def live(socket: WebSocket) -> None:
         if pump:
             pump.cancel()
         if screen:
+            room.touched = time.monotonic()
             room.listeners.discard(screen.dirty.set)
             room.screens -= not player
         if player and screen:

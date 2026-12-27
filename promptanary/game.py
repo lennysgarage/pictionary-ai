@@ -151,7 +151,8 @@ class Room:
     # -- players
 
     def changed(self) -> None:
-        self.touched = time.monotonic()
+        if self.listeners:  # a game nobody's watching plays on, but that doesn't make it busy
+            self.touched = time.monotonic()
         for listener in self.listeners:
             listener()
 

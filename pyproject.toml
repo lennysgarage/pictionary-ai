@@ -7,7 +7,10 @@ dependencies = [
   "fastapi>=0.168",
   "uvicorn[standard]>=0.34",
   "httpx>=0.28",
-  "sentence-transformers>=6.3",
+  "onnxruntime>=1.21",
+  "tokenizers>=0.22,<1",
+  "numpy>=2.2",
+  "pillow>=11",
   "rapidfuzz>=3.13",
   "segno>=1.6",
 ]
@@ -19,7 +22,6 @@ images = [
   "accelerate>=1.8",
   "bitsandbytes>=0.46",
   "torch>=2.16",
-  "pillow>=11",
 ]
 dev = ["pytest>=8", "pytest-asyncio>=1", "websockets>=15"]
 
