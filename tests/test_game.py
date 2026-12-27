@@ -102,6 +102,9 @@ async def test_no_repeats_until_the_deck_runs_out(library):
     for cid in first:
         library.mark_played(cid)
     assert not first & {c["id"] for c in library.draw(6)}
+    assert first & {c["id"] for c in library.draw(12, seen={})}  # a lobby with its own history starts over
+    seen = {c["id"]: 1.0 for c in library.draw(6, general=True, seen={})}
+    assert not set(seen) & {c["id"] for c in library.draw(6, general=True, seen=seen)}
 
 
 async def test_teammates_share_the_best_guess(room, until):

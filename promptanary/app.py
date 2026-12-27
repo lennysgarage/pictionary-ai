@@ -4,6 +4,7 @@ import base64
 import binascii
 import contextlib
 import io
+import ipaddress
 import json
 import logging
 import random
@@ -25,9 +26,48 @@ from .scoring import Scorer, Target
 log = logging.getLogger("promptanary")
 CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ"  # no vowels, so no accidental words
 ROOM_LIFETIME = 8 * 3600
+# Anyone can open a lobby, so those are limited and don't hang around once everyone has left.
+MAX_GENERAL = 20
+GENERAL_LIFETIME = 30 * 60
+UNUSED_LIFETIME = 60  # nobody ever joined
+# Per network, because a whole party can share one address. Codes are short enough to guess otherwise.
+WRONG_CODES = 30
+NEW_LOBBIES = 10
+LIMIT_WINDOW = 10 * 60
+LEFT = "You're not in that lobby any more. Join again with the code."
+SLOW_DOWN = "Too many wrong codes from your network. Wait a few minutes and try again."
 SEND_GAP = 0.12  # at most ~8 updates a second to any one screen
 PRACTICE = "a duck wearing a top hat"  # the tutorial's picture, frontend/src/duck
 PRACTICE_QUEUE = 8  # practice shares the scorer with the real game, so it can't pile up
+
+
+class Limit:
+    """At most so many of something from one network in a while."""
+
+    def __init__(self, most: int, seconds: float = LIMIT_WINDOW) -> None:
+        self.most, self.seconds = most, seconds
+        self.times: dict[str, list[float]] = {}
+
+    @staticmethod
+    def network(host: str) -> str:
+        """An IPv6 home gets a whole /64, so count that as one."""
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            return host
+        return str(ipaddress.ip_network((address, 64), strict=False)) if address.version == 6 else host
+
+    def reached(self, host: str) -> bool:
+        since = time.monotonic() - self.seconds
+        return sum(t > since for t in self.times.get(self.network(host), ())) >= self.most
+
+    def count(self, host: str) -> None:
+        now = time.monotonic()
+        if len(self.times) > 5000:
+            self.times = {who: times for who, times in self.times.items() if times[-1] > now - self.seconds}
+        times = self.times.setdefault(self.network(host), [])
+        times.append(now)
+        del times[: -self.most]
 
 
 class Hall:
@@ -44,16 +84,29 @@ class Hall:
         self.url_file = self.library.data / "public-url"
         self.public_url = self.url_file.read_text() if self.url_file.exists() else ""
         self.key = host_key()
+        self.wrong_codes = Limit(WRONG_CODES)
+        self.new_lobbies = Limit(NEW_LOBBIES)
 
-    def open_room(self) -> Room:
+    def open_room(self, general: bool = False) -> Room:
         now = time.monotonic()
-        for code, room in list(self.rooms.items()):
-            if not room.listeners and now - room.touched > ROOM_LIFETIME:
-                del self.rooms[code]
+        for room in list(self.rooms.values()):
+            lifetime = ROOM_LIFETIME if not room.general else GENERAL_LIFETIME if room.players else UNUSED_LIFETIME
+            if not room.listeners and now - room.touched > lifetime:
+                self.close_room(room, "That lobby has closed.")
+        if general and len(others := [room for room in self.rooms.values() if room.general]) >= MAX_GENERAL:
+            # Someone's forgotten tab can stay open for days, but not at the cost of a new game.
+            idlest = min(others, key=lambda room: room.touched)
+            if now - idlest.touched < GENERAL_LIFETIME:
+                raise Refused("A lot of lobbies are open right now. Try again in a few minutes.")
+            self.close_room(idlest, "This lobby closed because nothing was happening in it.")
         while (code := "".join(random.choices(CODE_LETTERS, k=4))) in self.rooms:
             pass
-        room = self.rooms[code] = Room(code, self.library, self.scorer, self.painter)
+        room = self.rooms[code] = Room(code, self.library, self.scorer, self.painter, general)
         return room
+
+    def close_room(self, room: Room, reason: str) -> None:
+        self.rooms.pop(room.code, None)
+        room.close(reason)
 
     def is_host(self, key: str | None) -> bool:
         return bool(key) and secrets.compare_digest(key.encode(), self.key.encode())
@@ -91,15 +144,25 @@ def health() -> dict:
 
 
 @app.get("/api/rooms/{code}")
-def room_exists(code: str) -> dict:
+async def room_exists(code: str, request: Request) -> dict:
+    who = request.client.host if request.client else ""
+    if hall.wrong_codes.reached(who):
+        raise HTTPException(429, SLOW_DOWN)
     if code.upper() not in hall.rooms:
+        hall.wrong_codes.count(who)
         raise HTTPException(404, "No room with that code.")
     return {"code": code.upper()}
 
 
-@app.get("/api/rooms/{code}/picture/{number}/{stage}")
-def picture(code: str, number: int, stage: int, phone: bool = False) -> Response:
+def room_inside(code: str, ticket: str) -> Room | None:
+    """The room, for someone who's in it. Otherwise these pages would give away which codes are real."""
     room = hall.rooms.get(code)
+    return room if room and secrets.compare_digest(ticket.encode(), room.ticket.encode()) else None
+
+
+@app.get("/api/rooms/{code}/picture/{number}/{stage}")
+def picture(code: str, number: int, stage: int, phone: bool = False, ticket: str = "") -> Response:
+    room = room_inside(code, ticket)
     current = room.round if room else None
     # Only what the TV is showing right now, so the sharp picture can't be fetched early.
     if not current or current.number != number or not 0 <= stage <= min(room.stage, len(STAGES) - 1):
@@ -126,12 +189,25 @@ async def practice(body: PracticeGuess) -> dict:
         hall.practising -= 1
 
 
+@app.post("/api/rooms")
+async def create_room(request: Request, x_host_key: str | None = Header(None)) -> dict:
+    """Anyone can open a lobby with the general deck. The host key adds the host's own pictures.
+    The key that comes back runs this lobby and nothing else."""
+    if x_host_key:
+        host_only(x_host_key)  # an old key gets an error, so the host doesn't lose their pictures without noticing
+    who = request.client.host if request.client else ""
+    if not x_host_key and hall.new_lobbies.reached(who):
+        raise HTTPException(503, "You've opened a lot of lobbies. Wait a few minutes and try again.")
+    try:
+        room = hall.open_room(general=not x_host_key)
+        if room.general:
+            hall.new_lobbies.count(who)
+    except Refused as error:
+        raise HTTPException(503, str(error)) from None
+    return {"code": room.code, "key": room.key}
+
+
 # -- the host's pages
-
-
-@app.post("/api/rooms", dependencies=[Depends(host_only)])
-def create_room() -> dict:
-    return {"code": hall.open_room().code}
 
 
 class PublicUrl(BaseModel):
@@ -148,8 +224,8 @@ def set_public_url(body: PublicUrl) -> dict:
 
 
 @app.get("/api/qr/{code}")
-def qr(code: str, request: Request) -> Response:
-    if code not in hall.rooms:
+def qr(code: str, request: Request, ticket: str = "") -> Response:
+    if not room_inside(code, ticket):
         raise HTTPException(404)
     svg = io.BytesIO()
     segno.make(f"{join_base(request)}/{code}", error="m").save(svg, kind="svg", border=2, dark="#17130f", light="#fff6e6", omitsize=True)
@@ -332,6 +408,9 @@ class Screen:
         while True:
             await self.dirty.wait()
             self.dirty.clear()
+            if self.room.closed:
+                await self.socket.send_json({"type": "gone", "message": self.room.closed})
+                return
             view = self.room.view(self.player)
             if not self.player:
                 view["joinUrl"] = f"{hall.public_url or str(self.socket.base_url).replace('ws', 'http', 1).rstrip('/')}/{self.room.code}"
@@ -350,24 +429,29 @@ async def live(socket: WebSocket) -> None:
     try:
         hello = await asyncio.wait_for(socket.receive_json(), 10)
         room = hall.rooms.get(str(hello.get("code", "")).upper())
-        if not room:
-            await socket.send_json({"type": "gone", "message": "That room has closed."})
-            return
+        # A wrong key or seat gets the same answer whether or not the lobby exists, so only
+        # joining by code can find one, and that's limited.
         if hello.get("role") == "tv":
-            if not hall.is_host(str(hello.get("key", ""))):
-                await socket.send_json({"type": "gone", "message": "This page needs the host key."})
-                return
+            key = str(hello.get("key", ""))
+            if not room or not (hall.is_host(key) or secrets.compare_digest(key.encode(), room.key.encode())):
+                raise Refused("That lobby has closed.")
+        elif (token := str(hello.get("token", ""))) or not hello.get("name"):
+            if not room or not (player := room.by_token(token)):
+                raise Refused(LEFT)
         else:
-            token = str(hello.get("token", ""))
-            if not (player := room.by_token(token)):
-                if not hello.get("name"):
-                    await socket.send_json({"type": "gone", "message": ""})
-                    return
-                player = room.join(str(hello["name"]))
+            who = socket.client.host if socket.client else ""
+            if hall.wrong_codes.reached(who):
+                raise Refused(SLOW_DOWN)
+            if not room:
+                hall.wrong_codes.count(who)
+                raise Refused("That lobby has closed.")
+            player = room.join(str(hello["name"]))
+        if player:
             player.screens += 1
             await socket.send_json({"type": "welcome", "token": player.token, "name": player.name, "code": room.code})
         screen = Screen(socket, room, player)
         room.listeners.add(screen.dirty.set)
+        room.screens += not player
         room.changed()
         pump = asyncio.create_task(screen.pump())
         reader = asyncio.create_task(listen(socket, room, player))
@@ -377,7 +461,7 @@ async def live(socket: WebSocket) -> None:
         for task in done:
             if (error := task.exception()) and not isinstance(error, (WebSocketDisconnect, RuntimeError, TimeoutError)):
                 log.error("Connection failed", exc_info=error)
-    except Refused as error:  # no seat: the name is taken or the room is full, so back to the join page
+    except Refused as error:  # no seat, so back to the join page with the reason
         with contextlib.suppress(Exception):
             await socket.send_json({"type": "gone", "message": str(error)})
     except (WebSocketDisconnect, TimeoutError, json.JSONDecodeError, RuntimeError, AttributeError):
@@ -387,6 +471,7 @@ async def live(socket: WebSocket) -> None:
             pump.cancel()
         if screen:
             room.listeners.discard(screen.dirty.set)
+            room.screens -= not player
         if player and screen:
             player.screens -= 1
         if room and screen:
@@ -436,6 +521,8 @@ async def act(room: Room, player: Player | None, message: dict) -> None:
         room.configure(message["values"])
     elif kind == "kick" and not player:
         room.remove(str(message.get("id", "")))
+    elif kind == "close" and not player:
+        hall.close_room(room, "The host closed this lobby. Ask them for the new code.")
 
 
 # -- the built frontend

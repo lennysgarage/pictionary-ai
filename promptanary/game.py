@@ -114,10 +114,18 @@ class Round:
 
 
 class Room:
-    def __init__(self, code: str, library: Library, scorer: Scorer, painter: Painter) -> None:
+    def __init__(self, code: str, library: Library, scorer: Scorer, painter: Painter, general: bool = False) -> None:
+        """A `general` room is one anyone can open: only the general deck, and nothing gets painted."""
         self.code = code
+        self.key = secrets.token_urlsafe(16)  # for the screen that opened it
+        self.ticket = secrets.token_urlsafe(9)  # everyone inside gets it, and pictures need it
+        self.general = general
+        self.seen: dict[str, float] = {}  # a general room's own play history
+        self.screens = 0  # open TVs
+        self.games = 0
+        self.closed = ""  # why, once it is
         self.library, self.scorer, self.painter = library, scorer, painter
-        self.settings = Settings()
+        self.settings = Settings(bonus=0) if general else Settings()
         self.players: dict[str, Player] = {}
         self.sides: dict[str, Side] = {}
         self.submissions: dict[str, Submission] = {}
@@ -148,7 +156,7 @@ class Room:
             listener()
 
     def by_token(self, token: str) -> Player | None:
-        return next((p for p in self.players.values() if token and secrets.compare_digest(p.token, token)), None)
+        return next((p for p in self.players.values() if token and secrets.compare_digest(p.token.encode(), token.encode())), None)
 
     def join(self, name: str, token: str = "") -> Player:
         if player := self.by_token(token):
@@ -256,6 +264,8 @@ class Room:
             return
         before = (self.settings.teams, self.settings.team_size)
         self.settings.change(values)
+        if self.general:
+            self.settings.bonus = 0  # bonus prompts use the host's GPU
         if before != (self.settings.teams, self.settings.team_size):
             self.shuffle()
         self.changed()
@@ -381,7 +391,7 @@ class Room:
             return
         if not self.players:
             raise Refused("Nobody has joined yet.")
-        if not self.library.playable():
+        if not self.library.playable(self.general):
             raise Refused("No pictures are approved yet. Open the deck page first.")
         self.pair_up()
         self._game = asyncio.create_task(self.run_game())
@@ -396,11 +406,15 @@ class Room:
         self.history, self.highlights, self.awards = [], [], []
         for side in self.sides.values():
             side.score = side.gained = side.similarity = 0
-        hand = self.library.draw(self.settings.rounds)
+        self.games += 1
+        hand = self.library.draw(self.settings.rounds, self.general, self.seen if self.general else None)
         self.total = len(hand)  # bonus rounds are named, not counted, and may not happen
         for number, card in enumerate(hand, 1):
             target = await asyncio.to_thread(self.scorer.target, card["prompt"])
-            self.library.mark_played(card["id"])
+            if self.general:
+                self.seen[card["id"]] = time.time()
+            else:
+                self.library.mark_played(card["id"])
             await self.play(Round(number, card["prompt"], card["id"], target))
         number = len(hand)
         for _ in range(self.settings.bonus):
@@ -475,6 +489,13 @@ class Room:
         awards.append({"title": "Never stopped typing", "player": busy, "detail": f"{counts[busy]} {'guess' if counts[busy] == 1 else 'guesses'}"})
         return awards
 
+    def close(self, reason: str) -> None:
+        """Every open page hears about it from its own connection."""
+        self.closed = reason
+        if self._game:
+            self._game.cancel()
+        self.changed()
+
     def back_to_lobby(self) -> None:
         if self._game and not self._game.done():
             self._game.cancel()
@@ -496,10 +517,11 @@ class Room:
             # guess is sent to one team's phones instead of everyone's.
             sides = [s for s in sides if s.id == player.side]
         view = {
-            "type": "state", "code": self.code, "phase": self.phase, "paused": self.paused,
+            "type": "state", "code": self.code, "ticket": self.ticket, "phase": self.phase, "paused": self.paused,
             "remaining": round(self.remaining() * 1000), "duration": round(self.duration * 1000),
             "settings": {**{k: getattr(self.settings, k) for k in Settings.LIMITS}, "teams": self.settings.teams},
-            "deck": len(self.library.playable()) if self.phase is Phase.LOBBY and not player else 0,
+            "general": self.general, "tv": self.screens > 0, "count": len(self.players),
+            "deck": len(self.library.playable(self.general)) if self.phase is Phase.LOBBY and not player else 0,
             "takingPrompts": self.taking_prompts,
             "bonusReady": 0 if player else sum(s.ready and not s.used for s in self.submissions.values()),
             "sides": [{
@@ -513,7 +535,7 @@ class Room:
         if self.round and self.phase in (Phase.ROUND, Phase.REVEAL):
             r = self.round
             view["round"] = {
-                "number": r.number, "total": self.total, "stage": self.stage, "stages": len(STAGES),
+                "game": self.games, "number": r.number, "total": self.total, "stage": self.stage, "stages": len(STAGES),
                 "words": len(r.prompt.split()), "bonus": bool(r.author), "author": r.author_name,
                 "prompt": r.prompt if reveal else None, "highlights": self.highlights if reveal else [],
             }

@@ -66,9 +66,10 @@ select { min-height: 44px; padding: 0.4rem 0.6rem; background: var(--ink-3); bor
 .dice svg { width: 30px; fill: var(--paper); }
 .dice circle { fill: var(--ink); }
 .join .code { font: 400 2rem/1 var(--display); letter-spacing: 0.2em; }
-.join a { color: var(--dim); }
+.join a, .join .create p { color: var(--dim); }
+.join .create { display: grid; gap: 0.5rem; padding-top: 1.25rem; border-top: 2px solid var(--ink-3); }
 .big { min-height: 60px; font-size: 1.2rem; }
-.join .big { background: var(--gold); border-color: var(--gold); color: var(--ink); }
+.join form .big { background: var(--gold); border-color: var(--gold); color: var(--ink); }
 
 /* Phones wear their team's colour, so teammates can find each other */
 .phone {
@@ -90,6 +91,10 @@ select { min-height: 44px; padding: 0.4rem 0.6rem; background: var(--ink-3); bor
 .phone .lesson h2 { font-size: 1.6rem; }
 .phone .facts li { padding-left: 0.8rem; border-left: 6px solid var(--side); }
 .phone .card { display: grid; gap: 0.7rem; padding: 1rem; background: var(--paper); }
+.phone .share { gap: 0.3rem; }
+.phone .share .roomcode { font: 400 2.6rem/1.1 var(--display); letter-spacing: 0.12em; }
+.phone .share p { overflow-wrap: anywhere; }
+.phone .share button { justify-self: start; }
 .phone .team .chip { background: var(--side); }
 .phone .title { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .phone .title h3 { min-width: 0; font: 400 1.35rem/1.15 var(--display); overflow-wrap: anywhere; }

@@ -18,6 +18,35 @@ export function hostKey(): string {
   return localStorage.getItem('promptanary.key') ?? ''
 }
 
+export interface Lobby { code: string; key: string }
+export const LOBBY = 'promptanary.lobby'
+
+/** The lobby this tab is showing, so a reload goes back to it. */
+export function savedLobby(): Lobby | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(LOBBY) ?? 'null')
+  } catch {
+    return null
+  }
+}
+
+/** Opens a lobby. With the host key it gets the host's own pictures too. Throws a reason to show. */
+export async function openLobby(): Promise<Lobby> {
+  const key = hostKey()
+  let reply: Response
+  try {
+    reply = await fetch('/api/rooms', { method: 'POST', headers: key ? { 'X-Host-Key': key } : {} })
+  } catch {
+    throw new Error("Can't reach the game server.")
+  }
+  if (reply.ok) return reply.json()
+  if (reply.status === 403) {
+    localStorage.removeItem('promptanary.key')
+    throw new Error("The host key saved in this browser doesn't work any more. Open the TV link that the launcher printed, or try again for a lobby with the general deck.")
+  }
+  throw new Error(reply.status === 503 ? (await reply.json()).detail : "The game server didn't answer properly.")
+}
+
 /** Stays connected to a room. The server sends the whole game every time, so catching up
     after a locked phone or a dropped connection is just reconnecting. */
 export function useRoom(code: string, hello: Hello | null) {

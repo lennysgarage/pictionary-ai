@@ -34,6 +34,28 @@ export function Phone({ code, name, onLeave }: { code: string; name?: string; on
   )
 }
 
+/** Without a TV there's no code on the wall, so the phones show it. */
+function Invite({ game }: { game: Game }) {
+  const [copied, setCopied] = useState(false)
+  const url = `${location.origin}/${game.code}`
+  const share = async () => {
+    try {
+      if (navigator.share) return await navigator.share({ title: 'Promptanary', url })
+      await navigator.clipboard.writeText(url)
+      setCopied(true)
+    } catch { /* they closed the share sheet */ }
+  }
+  return (
+    <section className="card share">
+      <h3>Get everyone in</h3>
+      <p className="roomcode" aria-label="Lobby code">{game.code}</p>
+      <p>{url.replace(/^https?:\/\//, '')}</p>
+      {window.isSecureContext && <button onClick={share}>{copied ? 'Link copied' : 'Share the link'}</button>}
+      <p role="status">{game.count === 1 ? "You're the only one here so far" : `${game.count} players are here`}</p>
+    </section>
+  )
+}
+
 function Lobby({ game, me, side, send }: Props) {
   const [learning, setLearning] = useState(false)
   // Starting the game takes the lobby away, and the practice round with it.
@@ -44,6 +66,7 @@ function Lobby({ game, me, side, send }: Props) {
         <h2>You're in</h2>
         <button onClick={() => setLearning(true)}>How to play</button>
       </section>
+      {!game.tv && <Invite game={game} />}
       {game.settings.teams && side && <Team side={side} me={me} send={send} />}
       {game.settings.bonus > 0 && <WritePrompt game={game} me={me} send={send} />}
       {me.captain && (

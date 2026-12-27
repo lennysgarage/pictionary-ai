@@ -1,40 +1,34 @@
-import { useEffect, useState } from 'react'
-import { hostKey, useRoom } from './live'
+import { useCallback, useEffect, useState } from 'react'
+import { LOBBY, openLobby, savedLobby, useRoom, type Lobby as Opened } from './live'
 import { Badge, Message, Meter, Picture, rankOf, tint, useCountdown, Who, Wordmark } from './parts'
 import { ordinal } from './Phone'
 import { Demo } from './Tutorial'
 import type { Game, Settings, Side } from './types'
 
 type Send = (type: string, extra?: object) => void
-const ROOM = 'promptanary.tv'
-
 export default function Tv() {
-  const [key] = useState(hostKey)
-  const [code, setCode] = useState(sessionStorage.getItem(ROOM) ?? '')
+  const [lobby, setLobby] = useState(savedLobby)
   const [problem, setProblem] = useState('')
+  const reopen = useCallback(() => { sessionStorage.removeItem(LOBBY); setLobby(null) }, [])
 
   useEffect(() => {
-    if (code) return
+    if (lobby || problem) return
     let stale = false
-    fetch('/api/rooms', { method: 'POST', headers: { 'X-Host-Key': key } })
-      .then(async reply => {
-        if (stale) return
-        if (!reply.ok) return setProblem(reply.status === 403 ? 'Open the TV link that the launcher printed. It has the host key in it.' : "The game server didn't answer properly.")
-        const room = await reply.json()
-        sessionStorage.setItem(ROOM, room.code)
-        setCode(room.code)
-      })
-      .catch(() => !stale && setProblem("Can't reach the game server."))
+    openLobby().then(opened => {
+      if (stale) return
+      sessionStorage.setItem(LOBBY, JSON.stringify(opened))
+      setLobby(opened)
+    }, (error: Error) => !stale && setProblem(error.message))
     return () => { stale = true }
-  }, [code, key])
+  }, [lobby, problem])
 
-  if (problem) return <Message title="This screen can't host yet"><p>{problem}</p></Message>
-  if (!code) return <Message title="Opening a room…" />
-  return <Stage key={code} code={code} hostKey={key} onGone={() => { sessionStorage.removeItem(ROOM); setCode('') }} />
+  if (problem) return <Message title="No lobby yet"><p>{problem}</p><button onClick={() => setProblem('')}>Try again</button></Message>
+  if (!lobby) return <Message title="Opening a lobby…" />
+  return <Stage key={lobby.code} lobby={lobby} onGone={reopen} />
 }
 
-function Stage({ code, hostKey, onGone }: { code: string; hostKey: string; onGone: () => void }) {
-  const { game, online, notice, gone, send } = useRoom(code, { role: 'tv', key: hostKey })
+function Stage({ lobby, onGone }: { lobby: Opened; onGone: () => void }) {
+  const { game, online, notice, gone, send } = useRoom(lobby.code, { role: 'tv', key: lobby.key })
   useEffect(() => { if (gone !== null) onGone() }, [gone, onGone])
   useEffect(() => {
     const press = (event: KeyboardEvent) => {
@@ -47,7 +41,7 @@ function Stage({ code, hostKey, onGone }: { code: string; hostKey: string; onGon
     return () => removeEventListener('keydown', press)
   }, [game, send])
 
-  if (!game) return <Message title="Opening a room…" />
+  if (!game) return <Message title="Opening a lobby…" />
   return (
     <main className={`tv ${game.phase}`}>
       {(notice || !online) && <p className="notice" role="alert">{online ? notice : 'Lost the game server. Reconnecting…'}</p>}
@@ -67,7 +61,7 @@ function Lobby({ game, send }: { game: Game; send: Send }) {
     <>
       <section className="invite">
         <Wordmark />
-        <img className="qr" src={`/api/qr/${game.code}?${encodeURIComponent(game.joinUrl ?? '')}`} alt={`QR code for ${shortUrl}`} />
+        <img className="qr" src={`/api/qr/${game.code}?ticket=${game.ticket}&to=${encodeURIComponent(game.joinUrl ?? '')}`} alt={`QR code for ${shortUrl}`} />
         <p>Scan to join, or go to <b>{shortUrl}</b></p>
         <p className="roomcode" aria-label="Room code">{game.code}</p>
       </section>
@@ -86,20 +80,27 @@ function Lobby({ game, send }: { game: Game; send: Send }) {
         <div className="controls">
           <label>Rounds<Pick value={settings.rounds} options={[3, 5, 8, 10, 12, 15]} onPick={rounds => set({ rounds })} /></label>
           <label>Seconds<Pick value={settings.seconds} options={[30, 45, 60, 90]} onPick={seconds => set({ seconds })} /></label>
-          <label>Bonus rounds<Pick value={settings.bonus} options={[0, 1, 2, 3, 5]} onPick={bonus => set({ bonus })} /></label>
+          {!game.general && <label>Bonus rounds<Pick value={settings.bonus} options={[0, 1, 2, 3, 5]} onPick={bonus => set({ bonus })} /></label>}
           <label>Teams of<Pick value={settings.teams ? settings.team_size : 1} options={[1, 2, 3, 4]} onPick={n => set(n === 1 ? { teams: false } : { teams: true, team_size: n })} /></label>
           {settings.teams && <button onClick={() => send('shuffle')}>Shuffle teams</button>}
           <button onClick={() => setDemo(true)}>How to play</button>
+          <NewLobby game={game} send={send} />
           <button className="solid" disabled={!players.length || !game.deck} onClick={() => send('start')}>Start game</button>
         </div>
         <p className="small">
-          {game.deck ? `${game.deck} pictures ready` : 'No pictures approved yet'}
+          {game.deck ? `${game.deck} pictures ${game.general ? 'in the general deck' : 'ready'}` : 'No pictures approved yet'}
           {settings.bonus > 0 && `, ${game.bonusReady} guest ${game.bonusReady === 1 ? 'prompt' : 'prompts'} painted`}. F for full screen, space to pause, → to skip.
         </p>
       </section>
       {demo && <Demo teams={settings.teams} bonus={settings.bonus > 0} onDone={() => setDemo(false)} />}
     </>
   )
+}
+
+/** Closes this lobby for everyone, and the page opens a fresh one. "Play again" keeps the players. */
+function NewLobby({ game, send }: { game: Game; send: Send }) {
+  const ask = `Open a new lobby? ${game.count === 1 ? 'The player here has' : `All ${game.count} players here have`} to join again with the new code.`
+  return <button onClick={() => (!game.count || confirm(ask)) && send('close')}>New lobby</button>
 }
 
 function Pick({ value, options, onPick }: { value: number; options: number[]; onPick: (n: number) => void }) {
@@ -177,7 +178,7 @@ function Final({ game, send }: { game: Game; send: Send }) {
         <dl className="awards">
           {game.awards.map(a => <div key={a.title}><dt>{a.title}</dt><dd><b>{a.player}</b> {a.detail}</dd></div>)}
         </dl>
-        <footer><button className="solid" onClick={() => send('again')}>Play again</button></footer>
+        <footer><button className="solid" onClick={() => send('again')}>Play again</button><NewLobby game={game} send={send} /></footer>
       </section>
     </>
   )

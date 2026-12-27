@@ -14,7 +14,18 @@ It prints a TV link and a deck link, and guests scan the QR code on the TV. The 
 - New to the game? "How to play" on the TV plays a 30-second demo for the room. On a phone it opens a practice round with real scores.
 - On the TV: `F` for full screen, space to pause, `→` to skip. The first person to join can also start, pause and skip from their phone.
 - Phones that lock or lose signal rejoin with their score. If someone switches browsers, they get their seat back by typing the same name.
+- "Play again" keeps everyone in the same lobby. "New lobby" closes it and opens one with a new code.
 - Logs are in `data/logs`.
+
+### Lobbies
+
+Anyone who opens the site can create a lobby while the game is running. On a big screen it becomes the TV. On a phone, whoever creates it plays too and gets a link to share, so a game works without a TV.
+
+- **Without the host key**, a lobby only plays the general deck. Your own prompts, photos and guest pictures stay out, and there are no bonus rounds, so nobody else can use your GPU.
+- **With the host key**, it plays everything. The TV link has the key in it, and that browser remembers it for the address you opened. To create full lobbies from another device, open `/tv?key=...` there once.
+- Whoever opens a lobby can only run that one. The deck page always needs the host key.
+- Up to 20 lobbies without the key can be open at once. They close about 30 minutes after everyone leaves, or after a minute if nobody joined. When all the slots are taken, one that's been idle for 30 minutes makes way.
+- After 30 wrong codes in 10 minutes, a network has to wait before trying more. People already in a lobby aren't affected. The limits are at the top of `promptanary/app.py`.
 
 ## How it plays
 
