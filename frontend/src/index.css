@@ -207,6 +207,7 @@ select { min-height: 44px; padding: 0.4rem 0.6rem; background: var(--ink-3); bor
 .deck label { font-weight: 650; }
 .deck nav { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .deck nav button { border-color: var(--ink-3); }
+.deck nav .reset { margin-left: auto; }
 .deck nav [aria-pressed='true'] { background: var(--gold); border-color: var(--gold); color: var(--ink); }
 .deck ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 1.5rem 1.25rem; }
 .deck li { display: grid; gap: 0.6rem; align-content: start; }

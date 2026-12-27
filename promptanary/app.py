@@ -328,6 +328,12 @@ async def add_photo(body: NewPhoto) -> dict:
     return deck_view()
 
 
+@app.post("/api/deck/reset-played", dependencies=[Depends(host_only)])
+async def reset_played() -> dict:
+    hall.library.reset_played()
+    return deck_view()
+
+
 @app.post("/api/deck/paint-missing", dependencies=[Depends(host_only)])
 async def paint_missing() -> dict:
     for card in hall.library.cards():
