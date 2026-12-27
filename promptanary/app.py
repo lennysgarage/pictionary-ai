@@ -1,0 +1,455 @@
+"""HTTP and websockets around the rooms. Run with: uvicorn promptanary.app:app"""
+import asyncio
+import base64
+import binascii
+import contextlib
+import io
+import json
+import logging
+import random
+import secrets
+import time
+
+import segno
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .config import WEB, host_key
+from .game import MAX_GUESS, Phase, Player, Refused, Room
+from .library import STAGES, Library, stage_image
+from .painter import BLOCKED_ON_PHOTOS, Painter
+from .scoring import Scorer, Target
+
+log = logging.getLogger("promptanary")
+CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ"  # no vowels, so no accidental words
+ROOM_LIFETIME = 8 * 3600
+SEND_GAP = 0.12  # at most ~8 updates a second to any one screen
+PRACTICE = "a duck wearing a top hat"  # the tutorial's picture, frontend/src/duck
+PRACTICE_QUEUE = 8  # practice shares the scorer with the real game, so it can't pile up
+
+
+class Hall:
+    """Everything the server holds: the deck, the scorer, the image queue and the rooms."""
+
+    def __init__(self) -> None:
+        self.library = Library()
+        self.scorer: Scorer | None = None
+        self.practice: Target | None = None
+        self.practising = 0
+        self.painter = Painter()
+        self.rooms: dict[str, Room] = {}
+        # Kept on disk so the QR code still works if the server restarts mid-party.
+        self.url_file = self.library.data / "public-url"
+        self.public_url = self.url_file.read_text() if self.url_file.exists() else ""
+        self.key = host_key()
+
+    def open_room(self) -> Room:
+        now = time.monotonic()
+        for code, room in list(self.rooms.items()):
+            if not room.listeners and now - room.touched > ROOM_LIFETIME:
+                del self.rooms[code]
+        while (code := "".join(random.choices(CODE_LETTERS, k=4))) in self.rooms:
+            pass
+        room = self.rooms[code] = Room(code, self.library, self.scorer, self.painter)
+        return room
+
+    def is_host(self, key: str | None) -> bool:
+        return bool(key) and secrets.compare_digest(key.encode(), self.key.encode())
+
+
+hall: Hall
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_: FastAPI):
+    global hall
+    hall = Hall()
+    hall.scorer = await asyncio.to_thread(Scorer)
+    hall.practice = await asyncio.to_thread(hall.scorer.target, PRACTICE)
+    tasks = [asyncio.create_task(hall.painter.watch()), asyncio.create_task(hall.painter.work())]
+    yield
+    for task in tasks:
+        task.cancel()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def host_only(x_host_key: str | None = Header(None)) -> None:
+    if not hall.is_host(x_host_key):
+        raise HTTPException(403, "This page needs the host key.")
+
+
+# -- pages for guests
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {"ok": True}
+
+
+@app.get("/api/rooms/{code}")
+def room_exists(code: str) -> dict:
+    if code.upper() not in hall.rooms:
+        raise HTTPException(404, "No room with that code.")
+    return {"code": code.upper()}
+
+
+@app.get("/api/rooms/{code}/picture/{number}/{stage}")
+def picture(code: str, number: int, stage: int, phone: bool = False) -> Response:
+    room = hall.rooms.get(code)
+    current = room.round if room else None
+    # Only what the TV is showing right now, so the sharp picture can't be fetched early.
+    if not current or current.number != number or not 0 <= stage <= min(room.stage, len(STAGES) - 1):
+        raise HTTPException(404)
+    path = room.library.image_path(current.image)
+    if not path.exists():
+        raise HTTPException(404)
+    return Response(stage_image(path, stage, phone), media_type="image/webp", headers={"Cache-Control": "private, max-age=600"})
+
+
+class PracticeGuess(BaseModel):
+    text: str = Field(max_length=MAX_GUESS)
+
+
+@app.post("/api/practice")
+async def practice(body: PracticeGuess) -> dict:
+    """Scores a guess in the tutorial, which works before anyone has joined a room."""
+    if hall.practising >= PRACTICE_QUEUE:
+        raise HTTPException(429, "Too many practice guesses at once.")
+    hall.practising += 1
+    try:
+        return {"similarity": await asyncio.to_thread(hall.scorer.score, hall.practice, body.text)}
+    finally:
+        hall.practising -= 1
+
+
+# -- the host's pages
+
+
+@app.post("/api/rooms", dependencies=[Depends(host_only)])
+def create_room() -> dict:
+    return {"code": hall.open_room().code}
+
+
+class PublicUrl(BaseModel):
+    url: str = Field(pattern=r"^https?://[^\s\"'<>]+$", max_length=200)
+
+
+@app.put("/api/public-url", dependencies=[Depends(host_only)])
+def set_public_url(body: PublicUrl) -> dict:
+    hall.public_url = body.url.rstrip("/")
+    hall.url_file.write_text(hall.public_url)
+    for room in hall.rooms.values():
+        room.changed()
+    return {"url": hall.public_url}
+
+
+@app.get("/api/qr/{code}")
+def qr(code: str, request: Request) -> Response:
+    if code not in hall.rooms:
+        raise HTTPException(404)
+    svg = io.BytesIO()
+    segno.make(f"{join_base(request)}/{code}", error="m").save(svg, kind="svg", border=2, dark="#17130f", light="#fff6e6", omitsize=True)
+    return Response(svg.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+def join_base(request: Request) -> str:
+    return hall.public_url or str(request.base_url).rstrip("/")
+
+
+def deck_view() -> dict:
+    return {"cards": hall.library.cards(), "guests": hall.library.guests(), "online": hall.painter.online, "waiting": hall.painter.waiting,
+            "error": hall.painter.last_error}
+
+
+@app.get("/api/deck", dependencies=[Depends(host_only)])
+def deck() -> dict:
+    return deck_view()
+
+
+@app.get("/api/deck/{cid}/picture")
+def deck_picture(cid: str, key: str = "") -> FileResponse:
+    if not hall.is_host(key):
+        raise HTTPException(403)
+    card = hall.library.card(cid)
+    if not (card and card["has_image"]) and not hall.library.guest(cid):
+        raise HTTPException(404)
+    return FileResponse(hall.library.image_path(cid), media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
+
+
+class NewPrompts(BaseModel):
+    prompts: list[str] = Field(max_length=200)
+
+
+class CardStatus(BaseModel):
+    status: str = Field(pattern="^(approved|rejected|review)$")
+
+
+class NewPhoto(BaseModel):
+    caption: str = Field(min_length=3, max_length=90)
+    change: str = Field("", max_length=300)  # empty plays the picture as it is
+    photo: str = Field(max_length=20_000_000)  # base64
+
+
+class Repaint(BaseModel):
+    change: str = Field("", max_length=300)
+
+
+class PhotoWords(BaseModel):
+    caption: str = Field(min_length=3, max_length=90)
+    change: str = Field("", max_length=300)  # empty plays the picture as it is
+
+
+def check_photo_words(*texts: str) -> None:
+    if any(BLOCKED_ON_PHOTOS.search(text) for text in texts):
+        raise HTTPException(422, "That's a photo of real people, so keep it something they'd laugh at too.")
+
+
+def paint_card(cid: str, prompt: str, seed: int) -> None:
+    async def done(image: bytes | None) -> None:
+        if not hall.library.card(cid):
+            return  # deleted while it was being painted
+        if image:
+            await asyncio.to_thread(hall.library.save_image, cid, image, seed)
+        else:
+            hall.library.update(cid, status="failed")
+
+    card = hall.library.card(cid)
+    hall.library.update(cid, status="painting")
+    if card["photo"]:
+        change = f"{card['change'].rstrip('. ')}. Keep everyone's face the same and easy to recognize."
+        hall.painter.paint(change, seed, done, photo=hall.library.photo_path(cid).read_bytes())
+    else:
+        hall.painter.paint(prompt, seed, done)
+
+
+@app.post("/api/deck", dependencies=[Depends(host_only)])
+async def add_prompts(body: NewPrompts) -> dict:
+    for prompt in body.prompts:
+        if len(prompt.split()) >= 1 and len(prompt) <= 200:
+            cid = hall.library.add(prompt)
+            card = hall.library.card(cid)
+            if not card["has_image"] and card["status"] != "painting":
+                paint_card(cid, card["prompt"], random.randrange(2**31))
+    return deck_view()
+
+
+@app.post("/api/deck/photos", dependencies=[Depends(host_only)])
+async def add_photo(body: NewPhoto) -> dict:
+    check_photo_words(body.caption, body.change)
+    try:
+        photo = base64.b64decode(body.photo, validate=True)
+        cid = await asyncio.to_thread(hall.library.add_photo, body.caption, body.change.strip(), photo)
+    except binascii.Error:
+        raise HTTPException(422, "That photo didn't arrive in one piece. Try again.") from None
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    if body.change.strip():
+        paint_card(cid, body.caption, random.randrange(2**31))
+    return deck_view()
+
+
+@app.post("/api/deck/paint-missing", dependencies=[Depends(host_only)])
+async def paint_missing() -> dict:
+    for card in hall.library.cards():
+        if not card["has_image"] and card["status"] in ("new", "failed", "painting") and hall.painter.waiting < 500:
+            paint_card(card["id"], card["prompt"], random.randrange(2**31))
+    return deck_view()
+
+
+@app.put("/api/deck/{cid}/words", dependencies=[Depends(host_only)])
+async def set_photo_words(cid: str, body: PhotoWords) -> dict:
+    """What people guess and what the AI changes, saved without painting again."""
+    if not (card := hall.library.card(cid)) or not card["photo"]:
+        raise HTTPException(404)
+    check_photo_words(body.caption, body.change)
+    if len(body.caption.strip()) < 3:
+        raise HTTPException(422, "Write a few more letters first.")
+    try:
+        cid = hall.library.rename_photo(cid, body.caption)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    hall.library.update(cid, change=body.change.strip())
+    return deck_view()
+
+
+@app.post("/api/deck/{cid}/repaint", dependencies=[Depends(host_only)])
+async def repaint(cid: str, body: Repaint | None = None) -> dict:
+    if not (card := hall.library.card(cid)):
+        raise HTTPException(404)
+    if card["photo"] and body and body.change.strip():
+        check_photo_words(body.change)
+        hall.library.update(cid, change=body.change.strip())
+    elif card["photo"] and not card["change"]:
+        raise HTTPException(422, "Say what the AI should change first.")
+    paint_card(cid, card["prompt"], random.randrange(2**31))
+    return deck_view()
+
+
+@app.put("/api/deck/{cid}", dependencies=[Depends(host_only)])
+def set_status(cid: str, body: CardStatus) -> dict:
+    if not hall.library.card(cid):
+        raise HTTPException(404)
+    hall.library.update(cid, status=body.status)
+    return deck_view()
+
+
+@app.delete("/api/deck/{cid}", dependencies=[Depends(host_only)])
+def delete_custom(cid: str) -> dict:
+    hall.library.remove_custom(cid)
+    return deck_view()
+
+
+@app.post("/api/deck/guests/{gid}/keep", dependencies=[Depends(host_only)])
+def keep_guest(gid: str) -> dict:
+    hall.library.keep_guest(gid)
+    return deck_view()
+
+
+@app.delete("/api/deck/guests/{gid}", dependencies=[Depends(host_only)])
+def delete_guest(gid: str) -> dict:
+    hall.library.remove_guest(gid)
+    return deck_view()
+
+
+# -- the live connection
+
+
+class Screen:
+    """One open page. It's always sent the newest view, so a slow phone skips updates
+    instead of falling behind or holding up the room."""
+
+    def __init__(self, socket: WebSocket, room: Room, player: Player | None) -> None:
+        self.socket, self.room, self.player = socket, room, player
+        self.dirty = asyncio.Event()
+        self.dirty.set()
+
+    async def pump(self) -> None:
+        last = None
+        while True:
+            await self.dirty.wait()
+            self.dirty.clear()
+            view = self.room.view(self.player)
+            if not self.player:
+                view["joinUrl"] = f"{hall.public_url or str(self.socket.base_url).replace('ws', 'http', 1).rstrip('/')}/{self.room.code}"
+            # The clock always differs. If nothing else does, this screen has nothing to learn.
+            if (content := {**view, "remaining": 0}) == last:
+                continue
+            last = content
+            await asyncio.wait_for(self.socket.send_json(view), 10)
+            await asyncio.sleep(SEND_GAP)
+
+
+@app.websocket("/ws")
+async def live(socket: WebSocket) -> None:
+    await socket.accept()
+    room = player = screen = pump = None
+    try:
+        hello = await asyncio.wait_for(socket.receive_json(), 10)
+        room = hall.rooms.get(str(hello.get("code", "")).upper())
+        if not room:
+            await socket.send_json({"type": "gone", "message": "That room has closed."})
+            return
+        if hello.get("role") == "tv":
+            if not hall.is_host(str(hello.get("key", ""))):
+                await socket.send_json({"type": "gone", "message": "This page needs the host key."})
+                return
+        else:
+            token = str(hello.get("token", ""))
+            if not (player := room.by_token(token)):
+                if not hello.get("name"):
+                    await socket.send_json({"type": "gone", "message": ""})
+                    return
+                player = room.join(str(hello["name"]))
+            player.screens += 1
+            await socket.send_json({"type": "welcome", "token": player.token, "name": player.name, "code": room.code})
+        screen = Screen(socket, room, player)
+        room.listeners.add(screen.dirty.set)
+        room.changed()
+        pump = asyncio.create_task(screen.pump())
+        reader = asyncio.create_task(listen(socket, room, player))
+        done, pending = await asyncio.wait({pump, reader}, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        for task in done:
+            if (error := task.exception()) and not isinstance(error, (WebSocketDisconnect, RuntimeError, TimeoutError)):
+                log.error("Connection failed", exc_info=error)
+    except Refused as error:  # no seat: the name is taken or the room is full, so back to the join page
+        with contextlib.suppress(Exception):
+            await socket.send_json({"type": "gone", "message": str(error)})
+    except (WebSocketDisconnect, TimeoutError, json.JSONDecodeError, RuntimeError, AttributeError):
+        pass
+    finally:
+        if pump:
+            pump.cancel()
+        if screen:
+            room.listeners.discard(screen.dirty.set)
+        if player and screen:
+            player.screens -= 1
+        if room and screen:
+            room.changed()
+        with contextlib.suppress(Exception):
+            await socket.close()
+
+
+async def listen(socket: WebSocket, room: Room, player: Player | None) -> None:
+    while True:
+        message = await socket.receive_json()
+        if not isinstance(message, dict):
+            continue
+        # Kicked from the lobby while the page was still open.
+        if player and player.id not in room.players:
+            await socket.send_json({"type": "gone", "message": "The host removed you from this game."})
+            return
+        try:
+            await act(room, player, message)
+        except Refused as error:
+            await socket.send_json({"type": "refused", "message": str(error)})
+
+
+async def act(room: Room, player: Player | None, message: dict) -> None:
+    kind = message.get("type")
+    if player:
+        if kind == "guess":
+            return await room.guess(player, message.get("text", ""))
+        if kind == "prompt":
+            return room.submit_prompt(player, message.get("text", ""))
+        if kind == "rename":
+            return room.rename(player, message.get("text", ""))
+        if room.captain != player.id:
+            return
+    # The TV and the first player to join can run the game.
+    if kind == "start":
+        room.start()
+    elif kind == "skip":
+        room.skip()
+    elif kind == "pause":
+        room.pause(bool(message.get("on")))
+    elif kind == "shuffle":
+        room.shuffle()
+    elif kind == "again" and (room.phase is Phase.FINAL or not player):
+        room.back_to_lobby()
+    elif kind == "settings" and isinstance(message.get("values"), dict):
+        room.configure(message["values"])
+    elif kind == "kick" and not player:
+        room.remove(str(message.get("id", "")))
+
+
+# -- the built frontend
+
+
+if (WEB / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")
+
+
+@app.get("/{path:path}")
+def page(path: str) -> FileResponse:
+    if path.startswith("api/") or not (WEB / "index.html").exists():
+        raise HTTPException(404)
+    file = (WEB / path).resolve()
+    if path and file.is_file() and file.is_relative_to(WEB.resolve()):
+        return FileResponse(file)
+    return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})

@@ -1,0 +1,33 @@
+[project]
+name = "promptanary"
+version = "2.0.0"
+description = "Guess the prompt behind an AI-generated image, on a TV and everyone's phones"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi>=0.168",
+  "uvicorn[standard]>=0.34",
+  "httpx>=0.28",
+  "sentence-transformers>=6.3",
+  "rapidfuzz>=3.13",
+  "segno>=1.6",
+]
+
+[dependency-groups]
+images = [
+  "diffusers>=0.43",
+  "transformers>=5.27",
+  "accelerate>=1.8",
+  "bitsandbytes>=0.46",
+  "torch>=2.16",
+  "pillow>=11",
+]
+dev = ["pytest>=8", "pytest-asyncio>=1", "websockets>=15"]
+
+[tool.uv]
+package = false
+default-groups = ["images", "dev"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]

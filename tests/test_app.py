@@ -1,0 +1,259 @@
+import base64
+import io
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from promptanary import app as app_module
+from promptanary.game import Phase
+from tests.conftest import FakePainter, FakeScorer
+
+
+class QuietPainter(FakePainter):
+    last_error = ""
+
+    async def watch(self): ...
+    async def work(self): ...
+
+
+@pytest.fixture
+def client(library, monkeypatch):
+    monkeypatch.setattr(app_module, "Library", lambda: library)
+    monkeypatch.setattr(app_module, "Scorer", FakeScorer)
+    monkeypatch.setattr(app_module, "Painter", QuietPainter)
+    monkeypatch.setattr(app_module, "host_key", lambda: "secret")
+    with TestClient(app_module.app) as client:
+        yield client
+
+
+HOST = {"X-Host-Key": "secret"}
+
+
+def next_state(socket, want=lambda s: True):
+    for _ in range(200):
+        message = socket.receive_json()
+        if message["type"] == "state" and want(message):
+            return message
+    raise AssertionError("That state never came")
+
+
+@pytest.mark.parametrize("method,path", [
+    ("POST", "/api/rooms"), ("GET", "/api/deck"), ("POST", "/api/deck"), ("PUT", "/api/public-url"),
+    ("POST", "/api/deck/guests/x/keep"), ("DELETE", "/api/deck/guests/x"), ("POST", "/api/deck/photos"), ("POST", "/api/deck/paint-missing"), ("POST", "/api/deck/x/repaint"), ("PUT", "/api/deck/x/words"), ("DELETE", "/api/deck/x"),
+])
+def test_guests_cannot_reach_the_hosts_pages(client, method, path):
+    assert client.request(method, path).status_code == 403
+    assert client.request(method, path, headers={"X-Host-Key": "wrong"}).status_code == 403
+
+
+def test_deck_pictures_need_the_key(client, library):
+    cid = library.playable()[0]["id"]
+    assert client.get(f"/api/deck/{cid}/picture").status_code == 403
+    assert client.get(f"/api/deck/{cid}/picture?key=secret").status_code == 200
+
+
+def test_host_can_keep_or_delete_guest_pictures(client, library):
+    picture = library.image_path(library.playable()[0]["id"]).read_bytes()
+    keep, drop = (library.save_guest("TEST", picture, prompt, "Ana") for prompt in ("a goose at a wedding", "a boring rock"))
+    old = "guest-OLDR-p1"  # made before prompts were recorded
+    library.image_path(old).write_bytes(picture)
+
+    def guests(reply):
+        return {g["id"]: g for g in reply.json()["guests"]}
+
+    seen = guests(client.get("/api/deck", headers=HOST))
+    assert set(seen) == {keep, drop, old} and seen[keep]["author"] == "Ana" and not seen[old]["prompt"]
+    assert client.get(f"/api/deck/{keep}/picture?key=secret").content == picture
+    assert client.get(f"/api/deck/{keep}/picture").status_code == 403
+    assert client.get("/api/deck/guest-nope/picture?key=secret").status_code == 404
+
+    seen = guests(client.post(f"/api/deck/guests/{keep}/keep", headers=HOST))
+    assert seen[keep]["in_deck"] and not seen[drop]["in_deck"]
+    assert "a goose at a wedding" in [c["prompt"] for c in library.playable()]
+    count = len(library.playable())
+    client.post(f"/api/deck/guests/{old}/keep", headers=HOST)  # no prompt, so nobody could guess it
+    assert len(library.playable()) == count
+
+    assert set(guests(client.delete(f"/api/deck/guests/{drop}", headers=HOST))) == {keep, old}
+    assert client.get(f"/api/deck/{drop}/picture?key=secret").status_code == 404
+
+
+def test_host_can_add_a_photo_to_edit(client, library):
+    out, exif = io.BytesIO(), Image.Exif()
+    exif[0x0112], exif[0x010F] = 6, "SecretCamera"  # taken sideways
+    Image.new("RGB", (1200, 800), "teal").save(out, "JPEG", exif=exif)
+    photo = base64.b64encode(out.getvalue()).decode()
+
+    def add(caption, change="Swap the poker table for a mahjong table.", photo=photo):
+        return client.post("/api/deck/photos", headers=HOST, json={"caption": caption, "change": change, "photo": photo})
+
+    card = next(c for c in add("the boys playing mahjong").json()["cards"] if c["photo"])
+    assert card["prompt"] == "the boys playing mahjong" and card["status"] == "painting"
+    jobs, photos = app_module.hall.painter.jobs, app_module.hall.painter.photos
+    assert jobs[-1][0].startswith("Swap the poker table for a mahjong table. Keep everyone")  # not the caption
+    sent = Image.open(io.BytesIO(photos[-1]))
+    assert sent.height > sent.width and sent.width % 16 == sent.height % 16 == 0 and sent.width * sent.height <= 1024 * 1024
+    assert b"SecretCamera" not in photos[-1]
+
+    client.post(f"/api/deck/{card['id']}/repaint", headers=HOST, json={"change": "Add a lego castle"})
+    assert jobs[-1][0].startswith("Add a lego castle.") and photos[-1] == photos[-2]
+
+    assert "already" in add("The boys playing  mahjong").json()["detail"]
+    assert add("the boys", change="make them naked").status_code == 422
+    assert add("the boys at the beach", photo="bm90IGEgcGhvdG8=").status_code == 422  # not a photo
+    assert add("the boys at the beach", photo="???").status_code == 422
+    assert len([c for c in library.cards() if c["custom"]]) == 1
+
+    client.delete(f"/api/deck/{card['id']}", headers=HOST)
+    assert not library.photo_path(card["id"]).exists() and not library.card(card["id"])
+
+
+def test_host_can_add_a_finished_picture(client, library):
+    out = io.BytesIO()
+    Image.new("RGB", (900, 600), "teal").save(out, "PNG")
+    jobs = app_module.hall.painter.jobs
+    count = len(jobs)
+    body = {"caption": "the boys on the moon", "change": " ", "photo": base64.b64encode(out.getvalue()).decode()}
+    card = next(c for c in client.post("/api/deck/photos", headers=HOST, json=body).json()["cards"] if c["photo"])
+    assert card["status"] == "approved" and len(jobs) == count  # in the game, and never painted
+    assert card["id"] in [c["id"] for c in library.playable()]
+    assert client.get(f"/api/deck/{card['id']}/picture?key=secret").content == library.photo_path(card["id"]).read_bytes()
+
+    path = f"/api/deck/{card['id']}"
+    assert client.post(f"{path}/repaint", headers=HOST).status_code == 422 and len(jobs) == count  # nothing to change
+    assert client.put(f"{path}/words", headers=HOST, json={"caption": "the boys on Mars", "change": ""}).status_code == 200
+    assert library.card(card["id"])["prompt"] == "the boys on Mars" and library.card(card["id"])["status"] == "approved"
+    client.post(f"{path}/repaint", headers=HOST, json={"change": "Add a rover."})
+    assert jobs[-1][0].startswith("Add a rover.")
+    client.delete(path, headers=HOST)
+    assert not library.image_path(card["id"]).exists() and not library.photo_path(card["id"]).exists()
+
+
+def test_host_can_reword_a_photo_while_it_paints(client, library):
+    out = io.BytesIO()
+    Image.new("RGB", (640, 640), "teal").save(out, "PNG")
+    body = {"caption": "the boys playing poker", "change": "Add hats.", "photo": base64.b64encode(out.getvalue()).decode()}
+    client.post("/api/deck/photos", headers=HOST, json=body)
+    old = next(c for c in library.cards() if c["photo"])["id"]
+    painted = library.image_path(library.playable()[0]["id"]).read_bytes()
+    jobs = app_module.hall.painter.jobs
+
+    def reword(cid, caption, change="Add crowns."):
+        return client.put(f"/api/deck/{cid}/words", headers=HOST, json={"caption": caption, "change": change})
+
+    count = len(jobs)
+    card = next(c for c in reword(old, " the kings  playing poker ").json()["cards"] if c["photo"])
+    assert (card["prompt"], card["change"], card["status"]) == ("the kings playing poker", "Add crowns.", "painting")
+    assert card["id"] != old and len(jobs) == count  # saving doesn't paint
+    assert not (library.photos / f"{old}.webp").exists()
+
+    library.save_image(old, painted, 7)  # the job that started under the old caption
+    assert library.card(card["id"])["has_image"] and library.card(card["id"])["status"] == "review"
+    client.put(f"/api/deck/{card['id']}", headers=HOST, json={"status": "approved"})
+    reword(card["id"], "The Kings playing poker")  # only the capitals
+    reword(card["id"], "royalty at the poker table")
+    final = library.card(old)
+    assert final["prompt"] == "royalty at the poker table" and final["status"] == "approved"
+    assert library.image_path(old).read_bytes() == painted  # a game that already drew it still finds it
+    client.post(f"/api/deck/{old}/repaint", headers=HOST)
+    assert jobs[-1][0].startswith("Add crowns.")
+
+    taken = next(c["prompt"] for c in library.cards() if not c["photo"])
+    assert "already" in reword(old, taken).json()["detail"]
+    assert reword(old, "the boys naked").status_code == 422 and reword(old, "     ").status_code == 422
+    assert reword(next(c["id"] for c in library.cards() if not c["photo"]), "something else").status_code == 404
+
+    client.post("/api/deck/photos", headers=HOST, json=body)  # the first caption is free again
+    assert len([c for c in library.cards() if c["photo"]]) == 2 and library.card(old)["prompt"] == "the boys playing poker"
+    assert reword(old, "the boys playing chess").status_code == 200
+    assert reword(library.current(old), "the boys playing poker").status_code == 200  # and back again
+    assert library.card(old)["prompt"] == "the boys playing poker"
+    client.delete(f"/api/deck/{final['id']}", headers=HOST)
+    client.delete(f"/api/deck/{old}", headers=HOST)
+    assert not list(library.photos.iterdir())
+
+
+def test_qr_code_stands_alone_as_an_image(client):
+    code = client.post("/api/rooms", headers=HOST).json()["code"]
+    client.put("/api/public-url", headers=HOST, json={"url": "https://party.example"})
+    reply = client.get(f"/api/qr/{code}")
+    assert reply.headers["content-type"] == "image/svg+xml"
+    assert 'xmlns="http://www.w3.org/2000/svg"' in reply.text  # browsers refuse it in <img> otherwise
+
+
+def test_public_address_survives_a_restart(client):
+    client.put("/api/public-url", headers=HOST, json={"url": "https://party.example/"})
+    assert app_module.Hall().public_url == "https://party.example"
+
+
+def test_tv_needs_the_key_and_guests_cannot_run_the_game(client):
+    code = client.post("/api/rooms", headers=HOST).json()["code"]
+    with client.websocket_connect("/ws") as fake:
+        fake.send_json({"role": "tv", "code": code, "key": "wrong"})
+        assert fake.receive_json()["type"] == "gone"
+    with client.websocket_connect("/ws") as first, client.websocket_connect("/ws") as second:
+        first.send_json({"role": "player", "code": code, "name": "Ana"})
+        assert first.receive_json()["type"] == "welcome"
+        assert next_state(first)["me"]["captain"]
+        second.send_json({"role": "player", "code": code, "name": "Theo"})
+        assert second.receive_json()["type"] == "welcome"
+        assert not next_state(second)["me"]["captain"]
+        second.send_json({"type": "start"})
+        second.send_json({"type": "kick", "id": "p1"})
+        time.sleep(0.3)
+        room = app_module.hall.rooms[code]
+        assert room.phase is Phase.LOBBY and len(room.players) == 2
+
+
+def test_sharp_picture_is_locked_until_its_time(client):
+    code = client.post("/api/rooms", headers=HOST).json()["code"]
+    with client.websocket_connect("/ws") as tv, client.websocket_connect("/ws") as guest:
+        tv.send_json({"role": "tv", "code": code, "key": "secret"})
+        guest.send_json({"role": "player", "code": code, "name": "Ana"})
+        guest.receive_json()
+        next_state(tv, lambda s: s["players"])
+        tv.send_json({"type": "start"})
+        state = next_state(guest, lambda s: s["phase"] == "round")
+        assert state["round"]["prompt"] is None
+        assert client.get(f"/api/rooms/{code}/picture/1/0").status_code == 200
+        assert client.get(f"/api/rooms/{code}/picture/1/4").status_code == 404
+        assert client.get(f"/api/rooms/{code}/picture/2/0").status_code == 404
+        tv.send_json({"type": "skip"})
+        assert next_state(guest, lambda s: s["phase"] == "reveal")["round"]["prompt"]
+        assert client.get(f"/api/rooms/{code}/picture/1/4").status_code == 200
+
+
+def test_broken_messages_do_not_break_the_server(client):
+    code = client.post("/api/rooms", headers=HOST).json()["code"]
+    for junk in ("not json", "[]", "5", '{"code": 5}', '{"role":"player","code":"%s"}' % code):
+        with client.websocket_connect("/ws") as socket:
+            socket.send_text(junk)
+    assert client.get("/api/health").json() == {"ok": True}
+
+
+def test_a_taken_name_sends_the_guest_back_with_the_reason(client):
+    code = client.post("/api/rooms", headers=HOST).json()["code"]
+    with client.websocket_connect("/ws") as first, client.websocket_connect("/ws") as second:
+        first.send_json({"role": "player", "code": code, "name": "Ana"})
+        assert first.receive_json()["type"] == "welcome"
+        second.send_json({"role": "player", "code": code, "name": "ana"})
+        reply = second.receive_json()
+        # "refused" would leave the phone reconnecting forever with nothing on screen.
+        assert reply["type"] == "gone" and "already playing" in reply["message"]
+
+
+def test_practice_works_without_a_room(client):
+    def guess(text):
+        return client.post("/api/practice", json={"text": text})
+    assert guess(app_module.PRACTICE).json() == {"similarity": 100}
+    assert guess("").json() == {"similarity": 0}
+    assert guess("x" * 91).status_code == 422
+    app_module.hall.practising = app_module.PRACTICE_QUEUE
+    assert guess("a duck").status_code == 429
+
+
+def test_unknown_files_do_not_escape_the_site(client):
+    assert client.get("/api/nothing").status_code == 404
+    assert "secret" not in client.get("/..%2f..%2fdata%2fhost.key").text
