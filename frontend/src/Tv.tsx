@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { LOBBY, openLobby, savedLobby, useRoom, type Lobby as Opened } from './live'
 import { Badge, Message, Meter, Picture, rankOf, tint, useCountdown, Who, Wordmark } from './parts'
 import { ordinal } from './Phone'
@@ -56,13 +56,12 @@ function Lobby({ game, send }: { game: Game; send: Send }) {
   const { settings, players } = game
   const [demo, setDemo] = useState(false)
   const set = (values: Partial<Settings>) => send('settings', { values })
-  const shortUrl = (game.joinUrl ?? '').replace(/^https?:\/\//, '')
   return (
     <>
       <section className="invite">
         <Wordmark />
-        <img className="qr" src={`/api/qr/${game.code}?ticket=${game.ticket}&to=${encodeURIComponent(game.joinUrl ?? '')}`} alt={`QR code for ${shortUrl}`} />
-        <p>Scan to join, or go to <b>{shortUrl}</b></p>
+        <img className="qr" src={`/api/qr/${game.code}?ticket=${game.ticket}&to=${encodeURIComponent(game.joinUrl ?? '')}`} alt={`QR code for ${game.joinUrl}`} />
+        <p><JoinLink url={game.joinUrl ?? ''} label="Scan to join, or go to" /></p>
         <p className="roomcode" aria-label="Room code">{game.code}</p>
       </section>
       <section className="crowd">
@@ -93,6 +92,37 @@ function Lobby({ game, send }: { game: Game; send: Send }) {
         </p>
       </section>
       {demo && <Demo teams={settings.teams} bonus={settings.bonus > 0} onDone={() => setDemo(false)} />}
+    </>
+  )
+}
+
+/** Clicking or highlighting the address copies the whole link. */
+function JoinLink({ url, label }: { url: string; label: string }) {
+  const [said, setSaid] = useState('')
+  const text = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!said) return
+    const timer = setTimeout(() => setSaid(''), 2500)
+    return () => clearTimeout(timer)
+  }, [said])
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(url)
+      setSaid('Link copied:')
+    } catch { // the browser said no, so leave it highlighted
+      if (text.current) getSelection()?.selectAllChildren(text.current)
+      setSaid('Press Ctrl+C to copy:')
+    }
+  }
+  return (
+    <>
+      <span role="status">{said || label}</span>{' '}
+      <button ref={text} className="joinlink" title="Copy the link"
+        onPointerDown={event => event.button === 0 && addEventListener('pointerup', copy, { once: true })} // highlighting often ends outside the link
+        onDragStart={event => event.preventDefault()}
+        onClick={event => event.detail === 0 && copy()}>{/* from the keyboard */}
+        {url.replace(/^https?:\/\//, '')}
+      </button>
     </>
   )
 }
@@ -151,7 +181,7 @@ function Play({ game, send }: { game: Game; send: Send }) {
           ))}
         </ol>
         <footer>
-          <span>Join at <b>{(game.joinUrl ?? '').replace(/^https?:\/\//, '')}</b></span>
+          <span><JoinLink url={game.joinUrl ?? ''} label="Join at" /></span>
           <button onClick={() => send('pause', { on: !game.paused })}>{game.paused ? 'Resume' : 'Pause'}</button>
           <button onClick={() => send('skip')}>{reveal ? 'Next' : 'End round'}</button>
         </footer>
