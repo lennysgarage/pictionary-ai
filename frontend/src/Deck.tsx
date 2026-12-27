@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { hostKey } from './live'
 import { Message } from './parts'
 
-interface Card { id: string; prompt: string; custom: boolean; status: string; seed: number; has_image: boolean; photo: boolean; change: string }
+interface Card { id: string; played: number; prompt: string; custom: boolean; status: string; seed: number; has_image: boolean; photo: boolean; change: string }
 interface Guest { id: string; prompt: string; author: string; at: number; played: number; in_deck: boolean }
 interface DeckState { cards: Card[]; guests: Guest[]; online: boolean; waiting: number; error: string }
 
@@ -61,6 +61,8 @@ export default function Deck() {
     setTab('custom')
   }
 
+  const played = deck.cards.filter(card => card.played).length
+
   return (
     <main className="deck">
       <header>
@@ -81,6 +83,7 @@ export default function Deck() {
       </div>
       <nav>{TABS.map(([id, label]) => <button key={id} aria-pressed={current === id} onClick={() => setTab(id)}>{label} {count(id)}</button>)}
         <button aria-pressed={current === 'guests'} onClick={() => setTab('guests')}>Guest pictures {deck.guests.length}</button>
+        {played > 0 && <button className="reset" onClick={() => confirm(`Count the ${played} played pictures as unplayed? Nothing gets deleted.`) && call('/reset-played', 'POST')}>Reset {played} played</button>}
       </nav>
       {current === 'guests' ? <Guests guests={deck.guests} hostKey={key} call={call} /> : !cards.length && <p>Nothing here.</p>}
       <ul>

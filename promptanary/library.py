@@ -205,6 +205,12 @@ class Library:
     def mark_played(self, cid: str) -> None:
         self.update(cid, played=int(time.time()))
 
+    def reset_played(self) -> None:
+        """Approvals, captions and pictures stay as they are."""
+        for state in self.state.values():
+            state.pop("played", None)
+        write_json(self.state_path, self.state)
+
     # -- pictures guests asked for
 
     def guests(self) -> list[dict]:

@@ -43,7 +43,7 @@ def next_state(socket, want=lambda s: True):
 
 @pytest.mark.parametrize("method,path", [
     ("GET", "/api/deck"), ("POST", "/api/deck"), ("PUT", "/api/public-url"),
-    ("POST", "/api/deck/guests/x/keep"), ("DELETE", "/api/deck/guests/x"), ("POST", "/api/deck/photos"), ("POST", "/api/deck/paint-missing"), ("POST", "/api/deck/x/repaint"), ("PUT", "/api/deck/x/words"), ("DELETE", "/api/deck/x"),
+    ("POST", "/api/deck/guests/x/keep"), ("DELETE", "/api/deck/guests/x"), ("POST", "/api/deck/photos"), ("POST", "/api/deck/paint-missing"), ("POST", "/api/deck/reset-played"), ("POST", "/api/deck/x/repaint"), ("PUT", "/api/deck/x/words"), ("DELETE", "/api/deck/x"),
 ])
 def test_guests_cannot_reach_the_hosts_pages(client, method, path):
     assert client.request(method, path).status_code == 403
@@ -210,6 +210,14 @@ def test_only_general_pictures_are_exported_for_the_pi(library, tmp_path):
     for stage, width in enumerate(STAGES):
         assert ready_stage(path, width).exists()
         assert Image.open(io.BytesIO(stage_image(path, stage))).width == width
+
+
+def test_host_can_reset_what_has_been_played(client, library):
+    before = library.cards()
+    library.mark_played(before[0]["id"])
+    assert any(c["played"] for c in client.get("/api/deck", headers=HOST).json()["cards"])
+    assert client.post("/api/deck/reset-played", headers=HOST).json()["cards"] == before
+    assert Library(library.data, library.data.parent / "decks").cards() == before  # and it's saved
 
 
 def test_deck_pictures_need_the_key(client, library):

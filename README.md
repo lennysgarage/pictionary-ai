@@ -16,6 +16,8 @@ It prints a TV link and a deck link, and guests scan the QR code on the TV. The 
 - Phones that lock or lose signal rejoin with their score. If someone switches browsers, they get their seat back by typing the same name.
 - Click the address on the TV to copy the link.
 - "Play again" keeps everyone in the same lobby. "New lobby" closes it and opens one with a new code.
+- Pictures you've played go to the back of the line, even after a restart. To start fresh after test games, press "Reset" on the deck page or run `uv run python scripts/reset_played.py`.
+- To host from another device, open the second TV link that `./party.sh` prints there. The game still runs on this computer.
 - Logs are in `data/logs`.
 
 ### Lobbies
