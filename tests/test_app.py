@@ -8,6 +8,8 @@ from PIL import Image
 
 from promptanary import app as app_module
 from promptanary.game import Phase
+from promptanary.library import STAGES, Library, ready_stage, stage_image
+from scripts.pi.export_deck import export
 from tests.conftest import FakePainter, FakeScorer
 
 
@@ -123,7 +125,7 @@ def test_closing_a_lobby_tells_everyone(client):
 
 def test_open_lobbies_are_limited_and_empty_ones_close(client):
     rooms, app_module.hall.new_lobbies.most = app_module.hall.rooms, 100
-    lobbies = [open_lobby(client)["code"] for _ in range(app_module.MAX_GENERAL)]
+    lobbies = [open_lobby(client)["code"] for _ in range(app_module.MAX_LOBBIES)]
     full = client.post("/api/rooms")
     assert full.status_code == 503 and "Try again" in full.json()["detail"]
     ours = open_lobby(client, HOST)["code"]  # strangers can't lock the host out
@@ -139,15 +141,21 @@ def test_open_lobbies_are_limited_and_empty_ones_close(client):
 
 
 def test_a_forgotten_lobby_makes_way_for_a_new_one(client, monkeypatch):
-    monkeypatch.setattr(app_module, "MAX_GENERAL", 1)
+    monkeypatch.setattr(app_module, "MAX_LOBBIES", 1)
     lobby = open_lobby(client)
     with client.websocket_connect("/ws") as tv:
         tv.send_json({"role": "tv", **lobby})
         next_state(tv)
         assert client.post("/api/rooms").status_code == 503
         app_module.hall.rooms[lobby["code"]].touched -= app_module.GENERAL_LIFETIME
-        open_lobby(client)
+        fresh = open_lobby(client)["code"]
         assert tv.receive_json()["type"] == "gone"
+    app_module.hall.rooms[fresh].join("Ana")  # played, and then everyone went home
+    assert client.post("/api/rooms").status_code == 503
+    app_module.hall.rooms[fresh].touched -= app_module.ABANDONED
+    app_module.hall.rooms[fresh].changed()  # their game is still going, with nobody watching
+    open_lobby(client)
+    assert fresh not in app_module.hall.rooms
 
 
 def test_one_network_cannot_open_lobbies_forever(client):
@@ -187,6 +195,21 @@ def test_limits_count_a_whole_ipv6_home_as_one():
     limit = app_module.Limit(2)
     limit.count("2001:db8:1:2::1"), limit.count("2001:db8:1:2:ffff::9")
     assert limit.reached("2001:db8:1:2::5") and not limit.reached("2001:db8:1:3::5") and not limit.reached("203.0.113.5")
+
+
+def test_only_general_pictures_are_exported_for_the_pi(library, tmp_path):
+    private, general = add_private_picture(library), {c["id"] for c in library.playable(general=True)}
+    guest = library.save_guest("TEST", library.image_path(private).read_bytes(), "a guest's idea", "Ana")
+    out = tmp_path / "pi"
+    export(library, out)
+    files = " ".join(str(path) for path in out.rglob("*")) + (out / "deck-state.json").read_text()
+    assert private not in files and guest not in files
+    copy = Library(out, tmp_path / "decks")
+    assert {c["id"] for c in copy.playable()} == general
+    path = copy.image_path(next(iter(general)))
+    for stage, width in enumerate(STAGES):
+        assert ready_stage(path, width).exists()
+        assert Image.open(io.BytesIO(stage_image(path, stage))).width == width
 
 
 def test_deck_pictures_need_the_key(client, library):

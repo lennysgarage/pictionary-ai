@@ -37,7 +37,14 @@ def write_json(path: Path, value) -> None:
 
 def stage_image(path: Path, stage: int, phone: bool = False) -> bytes:
     """A mosaic of the picture. Early stages are tiny, so they can't leak detail."""
-    return _encode(path, path.stat().st_mtime_ns, min(STAGES[stage], PHONE_WIDTH) if phone else STAGES[stage])
+    width = min(STAGES[stage], PHONE_WIDTH) if phone else STAGES[stage]
+    ready = ready_stage(path, width)
+    return ready.read_bytes() if ready.exists() else _encode(path, path.stat().st_mtime_ns, width)
+
+
+def ready_stage(path: Path, width: int) -> Path:
+    """Made ahead of time by scripts/pi.sh, since a Raspberry Pi is slow at it."""
+    return path.parent.parent / "stages" / f"{path.stem}-{width}.webp"
 
 
 @functools.lru_cache(maxsize=32)

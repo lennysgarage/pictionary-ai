@@ -1,0 +1,34 @@
+[Unit]
+Description=Promptanary
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=promptanary
+WorkingDirectory=/opt/promptanary/current/app
+Environment=PROMPTANARY_DATA=/var/lib/promptanary
+Environment=PROMPTANARY_SCORER=/opt/promptanary/current/scorer
+# No image model here, so no painting and no bonus rounds
+Environment=PROMPTANARY_IMAGE_URL=
+Environment=PROMPTANARY_LOBBIES=4
+Environment=PROMPTANARY_PLAYERS=12
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/promptanary/venv/bin/python -m uvicorn promptanary.app:app --host 127.0.0.1 --port 8010 --no-access-log --ws-ping-interval 15 --ws-ping-timeout 20 --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=always
+RestartSec=5
+# Other services on this machine go first
+Nice=5
+MemoryMax=400M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/promptanary
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

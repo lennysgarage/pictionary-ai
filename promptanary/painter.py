@@ -43,6 +43,8 @@ class Painter:
         self.queue.put_nowait((0 if urgent else 1, next(self.order), job, done))
 
     async def watch(self) -> None:
+        if not self.url:
+            return
         async with httpx.AsyncClient(timeout=3) as http:
             while True:
                 try:

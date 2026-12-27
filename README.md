@@ -24,7 +24,7 @@ Anyone who opens the site can create a lobby while the game is running. On a big
 - **Without the host key**, a lobby only plays the general deck. Your own prompts, photos and guest pictures stay out, and there are no bonus rounds, so nobody else can use your GPU.
 - **With the host key**, it plays everything. The TV link has the key in it, and that browser remembers it for the address you opened. To create full lobbies from another device, open `/tv?key=...` there once.
 - Whoever opens a lobby can only run that one. The deck page always needs the host key.
-- Up to 20 lobbies without the key can be open at once. They close about 30 minutes after everyone leaves, or after a minute if nobody joined. When all the slots are taken, one that's been idle for 30 minutes makes way.
+- Up to 20 lobbies without the key can be open at once. They close about 30 minutes after everyone leaves, or after a minute if nobody joined. When all the slots are taken, one that everyone left makes way after 3 minutes, or one that's sitting idle after 30.
 - After 30 wrong codes in 10 minutes, a network has to wait before trying more. People already in a lobby aren't affected. The limits are at the top of `promptanary/app.py`.
 
 ## How it plays
@@ -58,16 +58,33 @@ Without this, guests get a temporary address that changes every time you start t
 
 From then on `./party.sh` uses that address. It only works while the game is running. The tunnel's credentials stay in `data/`, and deleting `data/hostname` goes back to temporary links.
 
+### Always on, on a Raspberry Pi
+
+The game can also run on a Raspberry Pi, so people can play any time without your PC. It has its own address, and it only gets the approved general pictures. Your prompts, photos and guest pictures never leave your PC, and there's no painting or bonus round there.
+
+```bash
+./scripts/pi.sh pi@192.168.1.20 play.example.com
+```
+
+Run the same command again after changing the game or approving more general pictures. It takes about a minute, closes any lobbies that are open on the Pi, and goes back to the last version if the new one doesn't start.
+
+- The Pi needs a system based on Debian 13, `cloudflared`, and sudo without a password.
+- The first run gives the Pi its own Cloudflare tunnel, then prints the command that points the address at it.
+- The game runs as its own user, which can't read anyone's home folder. Check on it with `sudo journalctl -u promptanary`.
+- It's set to 4 lobbies of 12, in `scripts/pi/promptanary.service`. On a Pi 2, 24 players in 3 lobbies got their scores in about 0.2 seconds. With 64 players, pictures took up to 6 seconds.
+- Codes only work at the address they came from. A party on your PC has its own address, which is the one in the QR code.
+
 ## How it's built
 
 | Part | What it does |
 |---|---|
 | `promptanary/game.py` | One room: teams, rounds, scoring, and what each screen may see |
 | `promptanary/app.py` | Web pages, websockets, and the host key check |
-| `promptanary/scoring.py` | Scores a guess from meaning (all-MiniLM-L6-v2, on the CPU) and matching words, with typo repair |
+| `promptanary/scoring.py` | Scores a guess from meaning (all-MiniLM-L6-v2 on ONNX Runtime, on the CPU) and matching words, with typo repair |
 | `promptanary/imaging.py` | FLUX.2 [klein] 4B, in its own process so a GPU crash can't end the game |
 | `frontend/src/Tutorial.tsx` | The practice round and the TV demo. Their picture isn't in the deck |
 | `promptanary/library.py` | Prompts, approvals and pictures |
+| `scripts/pi/` | What the Raspberry Pi installs and runs |
 | `frontend/` | React pages for phones, the TV and the deck |
 
 ```bash

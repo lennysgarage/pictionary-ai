@@ -5,13 +5,14 @@ things in the prompt. Typos are repaired first, but only for words that aren't r
 words, so "horse" is never quietly turned into "house".
 """
 import re
-import threading
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from rapidfuzz.distance import JaroWinkler
 
-MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+from .config import SCORER
+
 NAILED = 90  # at or above this, the guess counts as solved
 MEANING, WORDS = 0.7, 0.3
 
@@ -49,17 +50,29 @@ class Target:
 
 
 class Scorer:
-    def __init__(self) -> None:
-        from sentence_transformers import SentenceTransformer
+    """all-MiniLM-L6-v2 on ONNX Runtime, which is light enough for a Raspberry Pi."""
 
-        # CPU is plenty for one short sentence, and leaves the GPU to the image model.
-        self.model = SentenceTransformer(MODEL, device="cpu")
-        self.vocab = set(self.model.tokenizer.get_vocab())
-        self.lock = threading.Lock()
+    def __init__(self, folder: Path = SCORER) -> None:
+        import onnxruntime
+        from tokenizers import Tokenizer
+
+        if not (folder / "model.onnx").exists():
+            raise FileNotFoundError(f"There's no scoring model in {folder}. Run ./scripts/get-models.sh first.")
+        # One core per guess, so several players' guesses are scored side by side.
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = 1
+        self.model = onnxruntime.InferenceSession(folder / "model.onnx", options, providers=["CPUExecutionProvider"])
+        self.inputs = {i.name for i in self.model.get_inputs()}
+        self.tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+        self.tokenizer.no_padding()
+        self.vocab = set(self.tokenizer.get_vocab())
 
     def embed(self, text: str) -> np.ndarray:
-        with self.lock:
-            return self.model.encode(text, normalize_embeddings=True, show_progress_bar=False)
+        ids = np.array([self.tokenizer.encode(text).ids], dtype=np.int64)
+        feed = {"input_ids": ids, "attention_mask": np.ones_like(ids), "token_type_ids": np.zeros_like(ids)}
+        words = self.model.run(None, {name: value for name, value in feed.items() if name in self.inputs})[0][0]
+        mean = words.mean(axis=0)
+        return mean / np.linalg.norm(mean)
 
     def target(self, prompt: str) -> Target:
         words = tokens(prompt)

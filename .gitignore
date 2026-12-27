@@ -4,6 +4,8 @@ venv/
 .pytest_cache/
 # Pictures, approvals, inside jokes, logs and the host key
 data/
+# Downloaded by scripts/get-models.sh
+models/
 digest.txt
 .DS_Store
 .env
