@@ -17,7 +17,7 @@ export function Join({ linked }: { linked: string }) {
   const [learning, setLearning] = useState(false)
   const [asking, setAsking] = useState(linked.length !== 4) // for the code, when the link didn't have a working one
   const [opening, setOpening] = useState(false)
-  const [isHost] = useState(() => Boolean(hostKey()))
+  useEffect(() => { hostKey() }, []) // saves the key if the link had one
 
   if (seat) return <Phone {...seat} onLeave={reason => { setSeat(null); setProblem(reason); setAsking(true) }} />
 
@@ -88,7 +88,6 @@ export function Join({ linked }: { linked: string }) {
       {asking && (
         <section className="create">
           <button className="big" onClick={create} disabled={opening}>{opening ? 'Opening…' : 'Create a lobby'}</button>
-          <p>{small ? 'You play too, and get a code to share.' : 'This screen shows the pictures, and everyone joins on their phones.'}{isHost && ' Includes your own pictures.'}</p>
         </section>
       )}
       <a href="https://github.com/lennysgarage" target="_blank" rel="noreferrer">Made by lennysgarage</a>
