@@ -55,17 +55,20 @@ class Settings:
     seconds: int = 45
     bonus: int = 1
     teams: bool = True
+    own: bool = False  # only pictures the host added
     team_size: int = 3
     reveal_seconds: int = 12
 
     LIMITS = {"rounds": (1, 20), "seconds": (15, 120), "bonus": (0, 5), "team_size": (2, 4), "reveal_seconds": (3, 60)}
+    SWITCHES = ("teams", "own")
 
     def change(self, values: dict) -> None:
         for name, (low, high) in self.LIMITS.items():
             if isinstance(values.get(name), int) and not isinstance(values[name], bool):
                 setattr(self, name, max(low, min(high, values[name])))
-        if isinstance(values.get("teams"), bool):
-            self.teams = values["teams"]
+        for name in self.SWITCHES:
+            if isinstance(values.get(name), bool):
+                setattr(self, name, values[name])
 
 
 @dataclass
@@ -267,6 +270,7 @@ class Room:
         self.settings.change(values)
         if self.general:
             self.settings.bonus = 0  # bonus prompts use the host's GPU
+            self.settings.own = False  # and the host's pictures are private
         if before != (self.settings.teams, self.settings.team_size):
             self.shuffle()
         self.changed()
@@ -392,8 +396,9 @@ class Room:
             return
         if not self.players:
             raise Refused("Nobody has joined yet.")
-        if not self.library.playable(self.general):
-            raise Refused("No pictures are approved yet. Open the deck page first.")
+        if not self.library.playable(self.general, self.settings.own):
+            raise Refused("None of your own pictures are approved yet. Add some on the deck page, or play all of them."
+                          if self.settings.own else "No pictures are approved yet. Open the deck page first.")
         self.pair_up()
         self._game = asyncio.create_task(self.run_game())
         self._game.add_done_callback(self._crashed)
@@ -408,7 +413,7 @@ class Room:
         for side in self.sides.values():
             side.score = side.gained = side.similarity = 0
         self.games += 1
-        hand = self.library.draw(self.settings.rounds, self.general, self.seen if self.general else None)
+        hand = self.library.draw(self.settings.rounds, self.general, self.seen if self.general else None, self.settings.own)
         self.total = len(hand)  # bonus rounds are named, not counted, and may not happen
         for number, card in enumerate(hand, 1):
             target = await asyncio.to_thread(self.scorer.target, card["prompt"])
@@ -520,9 +525,9 @@ class Room:
         view = {
             "type": "state", "code": self.code, "ticket": self.ticket, "phase": self.phase, "paused": self.paused,
             "remaining": round(self.remaining() * 1000), "duration": round(self.duration * 1000),
-            "settings": {**{k: getattr(self.settings, k) for k in Settings.LIMITS}, "teams": self.settings.teams},
+            "settings": {k: getattr(self.settings, k) for k in (*Settings.LIMITS, *Settings.SWITCHES)},
             "general": self.general, "tv": self.screens > 0, "count": len(self.players),
-            "deck": len(self.library.playable(self.general)) if self.phase is Phase.LOBBY and not player else 0,
+            "deck": len(self.library.playable(self.general, self.settings.own)) if self.phase is Phase.LOBBY and not player else 0,
             "takingPrompts": self.taking_prompts,
             "bonusReady": 0 if player else sum(s.ready and not s.used for s in self.submissions.values()),
             "sides": [{

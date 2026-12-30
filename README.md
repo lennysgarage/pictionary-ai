@@ -33,6 +33,7 @@ Anyone who opens the site can create a lobby while the game is running. On a big
 ## How it plays
 
 - 10 rounds of 45 seconds, in teams of 3, plus one bonus round. The TV lobby changes all of that.
+- To play only the pictures you added yourself, set **Pictures** to **Only ours** in the TV lobby. It needs a lobby opened with the host key. Bonus rounds have their own setting, and a game with fewer pictures than rounds is just shorter.
 - Pictures start blocky and are fully sharp a little before halfway. To change that, edit `STAGES` in `promptanary/library.py` (widths in pixels) and `SHARP_BY` in `promptanary/game.py`.
 - Players have a name and a team. Anyone can rename their team from their phone in the lobby, and shuffling the teams resets the names.
 - A team scores its best guess in each round, up to 1,000 points. Early guesses are worth more.

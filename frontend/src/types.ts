@@ -27,6 +27,8 @@ export interface Settings {
   team_size: number
   reveal_seconds: number
   teams: boolean
+  /** Only pictures the host added, none from the general deck. */
+  own: boolean
 }
 
 export interface Round {

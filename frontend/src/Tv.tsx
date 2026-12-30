@@ -77,6 +77,14 @@ function Lobby({ game, send }: { game: Game; send: Send }) {
           ))}
         </ul>
         <div className="controls">
+          {!game.general && (
+            <label>Pictures
+              <select value={settings.own ? 'own' : 'all'} onChange={e => set({ own: e.target.value === 'own' })}>
+                <option value="all">All</option>
+                <option value="own">Only ours</option>
+              </select>
+            </label>
+          )}
           <label>Rounds<Pick value={settings.rounds} options={[3, 5, 8, 10, 12, 15]} onPick={rounds => set({ rounds })} /></label>
           <label>Seconds<Pick value={settings.seconds} options={[30, 45, 60, 90]} onPick={seconds => set({ seconds })} /></label>
           {!game.general && <label>Bonus rounds<Pick value={settings.bonus} options={[0, 1, 2, 3, 5]} onPick={bonus => set({ bonus })} /></label>}
@@ -87,7 +95,8 @@ function Lobby({ game, send }: { game: Game; send: Send }) {
           <button className="solid" disabled={!players.length || !game.deck} onClick={() => send('start')}>Start game</button>
         </div>
         <p className="small">
-          {game.deck ? `${game.deck} pictures ${game.general ? 'in the general deck' : 'ready'}` : 'No pictures approved yet'}
+          {game.deck ? `${game.deck} ${settings.own ? 'of our own ' : ''}${game.deck === 1 ? 'picture' : 'pictures'} ${game.general ? 'in the general deck' : 'ready'}`
+            : settings.own ? 'None of our own pictures are approved yet' : 'No pictures approved yet'}
           {settings.bonus > 0 && `, ${game.bonusReady} guest ${game.bonusReady === 1 ? 'prompt' : 'prompts'} painted`}. F for full screen, space to pause, → to skip.
         </p>
       </section>

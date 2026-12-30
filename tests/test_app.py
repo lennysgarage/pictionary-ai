@@ -1,5 +1,6 @@
 import base64
 import io
+import shutil
 import time
 
 import pytest
@@ -80,9 +81,10 @@ def test_anyone_can_open_a_lobby_but_only_the_host_gets_private_pictures(client,
         guest.send_json({"role": "player", "code": theirs["code"], "name": "Ana"})
         guest.receive_json()
         assert next_state(guest)["tv"]
-        tv.send_json({"type": "settings", "values": {"bonus": 3, "rounds": 20}})
+        tv.send_json({"type": "settings", "values": {"bonus": 3, "rounds": 20, "own": True}})
         state = next_state(tv, lambda s: s["settings"]["rounds"] == 20)
         assert state["settings"]["bonus"] == 0  # nobody else gets to use the GPU
+        assert not state["settings"]["own"] and state["deck"] == general
         guest.send_json({"type": "prompt", "text": "a free picture please"})
         time.sleep(0.2)
         assert not app_module.hall.painter.jobs
@@ -95,6 +97,45 @@ def test_anyone_can_open_a_lobby_but_only_the_host_gets_private_pictures(client,
             tv.send_json({"type": "skip"})
         next_state(tv, lambda s: s["phase"] == "final")
     assert not any(c["played"] for c in library.cards())  # the host's own games still start fresh
+
+
+def test_the_host_can_play_only_their_own_pictures(client, library):
+    ours = open_lobby(client, HOST)
+    room = app_module.hall.rooms[ours["code"]]
+    with client.websocket_connect("/ws") as tv, client.websocket_connect("/ws") as guest:
+        tv.send_json({"role": "tv", **ours})
+        everything = next_state(tv)["deck"]
+        guest.send_json({"role": "player", "code": ours["code"], "name": "Ana"})
+        tv.send_json({"type": "settings", "values": {"own": True, "bonus": 0}})
+        assert next_state(tv, lambda s: s["settings"]["own"] and s["count"] == 1)["deck"] == 0
+        tv.send_json({"type": "start"})  # nothing to play yet, so it says so
+        time.sleep(0.2)
+        assert room.phase == "lobby"
+
+        private = {add_private_picture(library)}
+        for i in range(2):
+            cid = library.add(f"inside joke number {i}")
+            shutil.copyfile(library.image_path(next(iter(private))), library.image_path(cid))
+            library.update(cid, status="approved")
+            private.add(cid)
+        tv.send_json({"type": "settings", "values": {"own": False}})
+        assert next_state(tv, lambda s: not s["settings"]["own"])["deck"] == everything + 3
+        tv.send_json({"type": "settings", "values": {"own": True}})
+        assert next_state(tv, lambda s: s["settings"]["own"] and s["deck"])["deck"] == 3
+
+        tv.send_json({"type": "start"})
+        shown = set()
+        for number in range(1, 4):  # ten rounds were asked for, but there are only three pictures
+            state = next_state(tv, lambda s: s["phase"] == "round" and s["round"]["number"] == number)
+            assert state["round"]["total"] == 3
+            shown.add(room.round.image)
+            tv.send_json({"type": "skip"})
+            next_state(tv, lambda s: s["phase"] == "reveal")
+            tv.send_json({"type": "skip"})
+        next_state(tv, lambda s: s["phase"] == "final")
+        assert shown == private
+        tv.send_json({"type": "again"})
+        assert next_state(tv, lambda s: s["phase"] == "lobby")["settings"]["own"]  # still on for the next game
 
 
 def test_a_lobby_key_only_runs_its_own_lobby(client):
