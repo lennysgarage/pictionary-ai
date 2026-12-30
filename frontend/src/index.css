@@ -66,7 +66,7 @@ select { min-height: 44px; padding: 0.4rem 0.6rem; background: var(--ink-3); bor
 .dice svg { width: 30px; fill: var(--paper); }
 .dice circle { fill: var(--ink); }
 .join .code { font: 400 2rem/1 var(--display); letter-spacing: 0.2em; }
-.join a, .join .create p { color: var(--dim); }
+.join a { color: var(--dim); }
 .join .create { display: grid; gap: 0.5rem; padding-top: 1.25rem; border-top: 2px solid var(--ink-3); }
 .big { min-height: 60px; font-size: 1.2rem; }
 .join form .big { background: var(--gold); border-color: var(--gold); color: var(--ink); }
