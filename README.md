@@ -12,7 +12,8 @@ It prints a TV link and a deck link, and guests scan the QR code on the TV. The 
 
 - Keep the computer awake, and don't run another model on the GPU.
 - New to the game? "How to play" on the TV plays a 30-second demo for the room. On a phone it opens a practice round with real scores.
-- On the TV: `F` for full screen, space to pause, `→` to skip. The first person to join can also start, pause and skip from their phone.
+- On the TV: `F` for full screen, space to pause, `→` to skip, `M` to turn the music on or off. The first person to join can also start, pause and skip from their phone.
+- The TV plays music in the lobby and during the game. **Music** in the lobby turns either one off, and that screen remembers it. Browsers stay silent until someone clicks or presses a key on the page. Phones don't play any. To use other songs, change the mp3s in `frontend/src/music`. The ones there are by Kevin MacLeod, listed in `frontend/src/music/CREDITS.md`.
 - Phones that lock or lose signal rejoin with their score. If someone switches browsers, they get their seat back by typing the same name.
 - Click the address on the TV to copy the link.
 - "Play again" keeps everyone in the same lobby. "New lobby" closes it and opens one with a new code.

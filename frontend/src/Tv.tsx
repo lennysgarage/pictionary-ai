@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LOBBY, openLobby, savedLobby, useRoom, type Lobby as Opened } from './live'
+import { useMusic } from './music'
 import { Badge, Message, Meter, Picture, rankOf, tint, useCountdown, Who, Wordmark } from './parts'
 import { ordinal } from './Phone'
 import { Demo } from './Tutorial'
 import type { Game, Settings, Side } from './types'
 
 type Send = (type: string, extra?: object) => void
+type Sound = ReturnType<typeof useMusic>
 export default function Tv() {
   const [lobby, setLobby] = useState(savedLobby)
   const [problem, setProblem] = useState('')
@@ -29,6 +31,8 @@ export default function Tv() {
 
 function Stage({ lobby, onGone }: { lobby: Opened; onGone: () => void }) {
   const { game, online, notice, gone, send } = useRoom(lobby.code, { role: 'tv', key: lobby.key })
+  const sound = useMusic(game)
+  const { toggle } = sound
   useEffect(() => { if (gone !== null) onGone() }, [gone, onGone])
   useEffect(() => {
     const press = (event: KeyboardEvent) => {
@@ -36,23 +40,24 @@ function Stage({ lobby, onGone }: { lobby: Opened; onGone: () => void }) {
       if (event.key === 'f') document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
       if (event.key === ' ' && game && game.phase !== 'lobby') { event.preventDefault(); send('pause', { on: !game.paused }) }
       if (event.key === 'ArrowRight') send('skip')
+      if (event.key === 'm' && !event.repeat) toggle()
     }
     addEventListener('keydown', press)
     return () => removeEventListener('keydown', press)
-  }, [game, send])
+  }, [game, send, toggle])
 
   if (!game) return <Message title="Opening a lobby…" />
   return (
     <main className={`tv ${game.phase}`}>
       {(notice || !online) && <p className="notice" role="alert">{online ? notice : 'Lost the game server. Reconnecting…'}</p>}
-      {game.phase === 'lobby' && <Lobby game={game} send={send} />}
-      {(game.phase === 'round' || game.phase === 'reveal') && <Play game={game} send={send} />}
-      {game.phase === 'final' && <Final game={game} send={send} />}
+      {game.phase === 'lobby' && <Lobby game={game} send={send} sound={sound} />}
+      {(game.phase === 'round' || game.phase === 'reveal') && <Play game={game} send={send} sound={sound} />}
+      {game.phase === 'final' && <Final game={game} send={send} sound={sound} />}
     </main>
   )
 }
 
-function Lobby({ game, send }: { game: Game; send: Send }) {
+function Lobby({ game, send, sound }: { game: Game; send: Send; sound: Sound }) {
   const { settings, players } = game
   const [demo, setDemo] = useState(false)
   const set = (values: Partial<Settings>) => send('settings', { values })
@@ -89,6 +94,7 @@ function Lobby({ game, send }: { game: Game; send: Send }) {
           <label>Seconds<Pick value={settings.seconds} options={[30, 45, 60, 90]} onPick={seconds => set({ seconds })} /></label>
           {!game.general && <label>Bonus rounds<Pick value={settings.bonus} options={[0, 1, 2, 3, 5]} onPick={bonus => set({ bonus })} /></label>}
           <label>Teams of<Pick value={settings.teams ? settings.team_size : 1} options={[1, 2, 3, 4]} onPick={n => set(n === 1 ? { teams: false } : { teams: true, team_size: n })} /></label>
+          <MusicPick sound={sound} />
           {settings.teams && <button onClick={() => send('shuffle')}>Shuffle teams</button>}
           <button onClick={() => setDemo(true)}>How to play</button>
           <NewLobby game={game} send={send} />
@@ -97,7 +103,8 @@ function Lobby({ game, send }: { game: Game; send: Send }) {
         <p className="small">
           {game.deck ? `${game.deck} ${settings.own ? 'of our own ' : ''}${game.deck === 1 ? 'picture' : 'pictures'} ${game.general ? 'in the general deck' : 'ready'}`
             : settings.own ? 'None of our own pictures are approved yet' : 'No pictures approved yet'}
-          {settings.bonus > 0 && `, ${game.bonusReady} guest ${game.bonusReady === 1 ? 'prompt' : 'prompts'} painted`}. F for full screen, space to pause, → to skip.
+          {settings.bonus > 0 && `, ${game.bonusReady} guest ${game.bonusReady === 1 ? 'prompt' : 'prompts'} painted`}. F for full screen, space to pause, → to skip, M for music.
+          {(sound.music.lobby || sound.music.game) && <> Music by <a href="https://incompetech.com" target="_blank" rel="noreferrer">Kevin MacLeod</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>.</>}
         </p>
       </section>
       {demo && <Demo teams={settings.teams} bonus={settings.bonus > 0} onDone={() => setDemo(false)} />}
@@ -142,6 +149,33 @@ function NewLobby({ game, send }: { game: Game; send: Send }) {
   return <button onClick={() => (!game.count || confirm(ask)) && send('close')}>New lobby</button>
 }
 
+/** This screen only, so it's remembered here and not in the lobby's settings. */
+function MusicPick({ sound: { music, blocked, change } }: { sound: Sound }) {
+  const value = music.lobby ? (music.game ? 'on' : 'lobby') : music.game ? 'game' : 'off'
+  return (
+    <label>{blocked ? 'Click for music' : 'Music'}
+      <select value={value} onChange={({ target: { value: v } }) => change({ lobby: v === 'on' || v === 'lobby', game: v === 'on' || v === 'game' })}>
+        <option value="on">On</option>
+        <option value="lobby">Lobby only</option>
+        <option value="game">Game only</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
+  )
+}
+
+function Mute({ sound: { on, toggle } }: { sound: Sound }) {
+  const label = on ? 'Turn the music off' : 'Turn the music on'
+  return (
+    <button className="mute" aria-label={label} title={`${label} (M)`} onClick={toggle}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <polygon points="3,9 7,9 12,5 12,19 7,15 3,15" />
+        <path d={on ? 'M16 9a4.5 4.5 0 0 1 0 6M18.5 6a9 9 0 0 1 0 12' : 'M16 9.5l5 5M21 9.5l-5 5'} />
+      </svg>
+    </button>
+  )
+}
+
 function Pick({ value, options, onPick }: { value: number; options: number[]; onPick: (n: number) => void }) {
   const all = options.includes(value) ? options : [...options, value].sort((a, b) => a - b)
   return <select value={value} onChange={e => onPick(Number(e.target.value))}>{all.map(n => <option key={n} value={n}>{n === 1 && options[0] === 1 ? '1 (no teams)' : n}</option>)}</select>
@@ -152,7 +186,7 @@ function SideName({ side, players, short }: { side: Side; players: boolean; shor
   return <><span>{side.name}</span>{players && (short ? <span className="who">{side.members.map(name => <Badge key={name} name={name} />)}</span> : <Who names={side.members} />)}</>
 }
 
-function Play({ game, send }: { game: Game; send: Send }) {
+function Play({ game, send, sound }: { game: Game; send: Send; sound: Sound }) {
   const round = game.round!
   const reveal = game.phase === 'reveal'
   const { seconds, share } = useCountdown(game)
@@ -165,7 +199,7 @@ function Play({ game, send }: { game: Game; send: Send }) {
       <Picture game={game} />
       <section className="side">
         <header>
-          <span>{round.bonus ? 'Bonus round' : `Round ${round.number} of ${round.total}`}</span>
+          <span>{round.bonus ? 'Bonus round' : `Round ${round.number} of ${round.total}`}{!game.paused && <Mute sound={sound} />}</span>
           <span className={`count ${!reveal && seconds <= 10 ? 'late' : ''}`}>{game.paused ? 'Paused' : seconds}</span>
         </header>
         <div className="bar"><i style={{ transform: `scaleX(${share})` }} /></div>
@@ -199,7 +233,7 @@ function Play({ game, send }: { game: Game; send: Send }) {
   )
 }
 
-function Final({ game, send }: { game: Game; send: Send }) {
+function Final({ game, send, sound }: { game: Game; send: Send; sound: Sound }) {
   const [first, ...rest] = game.sides
   const longest = Math.max(...(first?.name ?? '').split(' ').map(word => word.length))
   return (
@@ -217,7 +251,7 @@ function Final({ game, send }: { game: Game; send: Send }) {
         <dl className="awards">
           {game.awards.map(a => <div key={a.title}><dt>{a.title}</dt><dd><b>{a.player}</b> {a.detail}</dd></div>)}
         </dl>
-        <footer><button className="solid" onClick={() => send('again')}>Play again</button><NewLobby game={game} send={send} /></footer>
+        <footer><button className="solid" onClick={() => send('again')}>Play again</button><NewLobby game={game} send={send} /><Mute sound={sound} /></footer>
       </section>
     </>
   )

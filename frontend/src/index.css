@@ -150,11 +150,16 @@ select { min-height: 44px; padding: 0.4rem 0.6rem; background: var(--ink-3); bor
 .controls select { color: var(--paper); }
 .controls .solid { margin-left: auto; background: var(--gold); border-color: var(--gold); font-size: 1.15em; }
 .small { font-size: 0.85em; color: var(--dim); }
+.small a { color: inherit; }
 
 .tv.round, .tv.reveal { grid-template-columns: calc(100vh - var(--u) * 6) 1fr; }
 .tv .picture { height: calc(100vh - var(--u) * 6); max-width: 100%; }
 .tv .side { display: flex; flex-direction: column; gap: calc(var(--u) * 1.4); min-width: 0; min-height: 0; }
 .tv .side header { display: flex; justify-content: space-between; align-items: end; font-weight: 650; }
+.tv .side header > span:first-child { display: flex; align-items: center; gap: 0.6em; }
+.tv .mute { min-height: 0; padding: 0.25em; display: grid; border-color: transparent; color: var(--dim); }
+.tv .mute svg { width: 1.5em; fill: currentColor; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.tv .mute path { fill: none; }
 .tv .count { font: 400 calc(var(--u) * 6)/0.9 var(--display); font-variant-numeric: tabular-nums; }
 .tv .count.late { color: var(--red); }
 .tv .bar { height: calc(var(--u) * 0.8); background: var(--ink-3); }
