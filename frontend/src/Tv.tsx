@@ -94,17 +94,17 @@ function Lobby({ game, send, sound }: { game: Game; send: Send; sound: Sound }) 
           <label>Seconds<Pick value={settings.seconds} options={[30, 45, 60, 90]} onPick={seconds => set({ seconds })} /></label>
           {!game.general && <label>Bonus rounds<Pick value={settings.bonus} options={[0, 1, 2, 3, 5]} onPick={bonus => set({ bonus })} /></label>}
           <label>Teams of<Pick value={settings.teams ? settings.team_size : 1} options={[1, 2, 3, 4]} onPick={n => set(n === 1 ? { teams: false } : { teams: true, team_size: n })} /></label>
-          <MusicPick sound={sound} />
           {settings.teams && <button onClick={() => send('shuffle')}>Shuffle teams</button>}
           <button onClick={() => setDemo(true)}>How to play</button>
           <NewLobby game={game} send={send} />
+          <Mute sound={sound} />
           <button className="solid" disabled={!players.length || !game.deck} onClick={() => send('start')}>Start game</button>
         </div>
         <p className="small">
           {game.deck ? `${game.deck} ${settings.own ? 'of our own ' : ''}${game.deck === 1 ? 'picture' : 'pictures'} ${game.general ? 'in the general deck' : 'ready'}`
             : settings.own ? 'None of our own pictures are approved yet' : 'No pictures approved yet'}
           {settings.bonus > 0 && `, ${game.bonusReady} guest ${game.bonusReady === 1 ? 'prompt' : 'prompts'} painted`}. F for full screen, space to pause, → to skip, M for music.
-          {(sound.music.lobby || sound.music.game) && <> Music by <a href="https://incompetech.com" target="_blank" rel="noreferrer">Kevin MacLeod</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>.</>}
+          {sound.wanted && <> Music by <a href="https://incompetech.com" target="_blank" rel="noreferrer">Kevin MacLeod</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>.</>}
         </p>
       </section>
       {demo && <Demo teams={settings.teams} bonus={settings.bonus > 0} onDone={() => setDemo(false)} />}
@@ -147,21 +147,6 @@ function JoinLink({ url, label }: { url: string; label: string }) {
 function NewLobby({ game, send }: { game: Game; send: Send }) {
   const ask = `Open a new lobby? ${game.count === 1 ? 'The player here has' : `All ${game.count} players here have`} to join again with the new code.`
   return <button onClick={() => (!game.count || confirm(ask)) && send('close')}>New lobby</button>
-}
-
-/** This screen only, so it's remembered here and not in the lobby's settings. */
-function MusicPick({ sound: { music, blocked, change } }: { sound: Sound }) {
-  const value = music.lobby ? (music.game ? 'on' : 'lobby') : music.game ? 'game' : 'off'
-  return (
-    <label>{blocked ? 'Click for music' : 'Music'}
-      <select value={value} onChange={({ target: { value: v } }) => change({ lobby: v === 'on' || v === 'lobby', game: v === 'on' || v === 'game' })}>
-        <option value="on">On</option>
-        <option value="lobby">Lobby only</option>
-        <option value="game">Game only</option>
-        <option value="off">Off</option>
-      </select>
-    </label>
-  )
 }
 
 function Mute({ sound: { on, toggle } }: { sound: Sound }) {

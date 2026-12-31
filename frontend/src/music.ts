@@ -1,22 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Game } from './types'
 
 /** The TV's music. Every mp3 in music/lobby and music/game is played, in a random order. */
-export type Place = 'lobby' | 'game'
-export type Music = Record<Place, boolean>
+type Place = 'lobby' | 'game'
 
 const FILES = import.meta.glob<string>('./music/*/*.mp3', { eager: true, query: '?url', import: 'default' })
 const VOLUME: Record<Place, number> = { lobby: 0.8, game: 0.5 } // people talk over the game
 const FADE = 700 // ms
 const SAVED = 'promptanary.music'
-
-function saved(): Music {
-  try {
-    return { lobby: true, game: true, ...JSON.parse(localStorage.getItem(SAVED) ?? '{}') }
-  } catch {
-    return { lobby: true, game: true }
-  }
-}
 
 function shuffled<T>(list: T[]): T[] {
   return list.map(item => [Math.random(), item] as const).sort((a, b) => a[0] - b[0]).map(([, item]) => item)
@@ -86,11 +77,11 @@ function jukebox(place: Place, onBlocked: (blocked: boolean) => void) {
 }
 
 export function useMusic(game: Game | null) {
-  const [music, setMusic] = useState(saved)
+  const [wanted, setWanted] = useState(() => localStorage.getItem(SAVED) !== 'off') // remembered by this screen
   const [blocked, setBlocked] = useState(false) // browsers stay silent until someone clicks or types
   const boxes = useRef<Record<Place, ReturnType<typeof jukebox>> | null>(null)
   const place: Place = game?.phase === 'round' || game?.phase === 'reveal' ? 'game' : 'lobby'
-  const playing = game && !game.paused && music[place] ? place : null
+  const playing = game && !game.paused && wanted ? place : null
 
   useEffect(() => {
     boxes.current = { lobby: jukebox('lobby', setBlocked), game: jukebox('game', setBlocked) }
@@ -112,13 +103,11 @@ export function useMusic(game: Game | null) {
     return () => { removeEventListener('click', retry); removeEventListener('keydown', retry) }
   }, [blocked, playing])
 
-  const change = useCallback((values: Partial<Music>) => setMusic(now => {
-    const then = { ...now, ...values }
-    localStorage.setItem(SAVED, JSON.stringify(then))
-    return then
-  }), [])
-  /** For the screen that's up now. While it's blocked, the same click or key starts it instead. */
-  const toggle = useCallback(() => { if (!blocked) change({ [place]: !music[place] }) }, [blocked, change, music, place])
+  const toggle = () => {
+    if (blocked) return // the same click or key starts it
+    localStorage.setItem(SAVED, wanted ? 'off' : 'on')
+    setWanted(!wanted)
+  }
 
-  return { music, blocked, on: music[place] && !blocked, change, toggle }
+  return { wanted, on: wanted && !blocked, toggle }
 }
