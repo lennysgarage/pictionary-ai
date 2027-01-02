@@ -400,6 +400,8 @@ def test_qr_code_stands_alone_as_an_image(client):
 def test_public_address_survives_a_restart(client):
     client.put("/api/public-url", headers=HOST, json={"url": "https://party.example/"})
     assert app_module.Hall().public_url == "https://party.example"
+    app_module.hall.url_file.write_text("https://party.example\n")  # as a shell script or an editor would leave it
+    assert app_module.Hall().public_url == "https://party.example"
 
 
 def test_tv_needs_the_key_and_guests_cannot_run_the_game(client):
