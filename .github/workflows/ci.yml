@@ -1,0 +1,73 @@
+# Checks every pull request, and main after a merge. It only reads the code: no secrets, nothing gets deployed.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the checks still running for the last one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: Backend (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Two halves side by side, which take about as long as each other. New test files land in the second one.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: app
+            tests: tests/test_app.py
+          - part: the rest
+            tests: --ignore=tests/test_app.py
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # The images group is torch and the image models, several GB that no test needs.
+      - name: Install packages
+        run: uv sync --locked --no-group images
+      # The key changes when the script does, which is where the model's version is set.
+      - uses: actions/cache@v6
+        with:
+          path: models/scorer
+          key: scorer-${{ hashFiles('scripts/get-scorer.sh') }}
+      - name: Get the scoring model
+        run: ./scripts/get-scorer.sh models/scorer model.onnx
+      # No test loads the image service or the helper scripts, so at least make sure they parse.
+      - name: Check syntax
+        run: uv run --no-sync python -m compileall -q promptanary scripts
+      - name: Run the tests
+        run: uv run --no-sync pytest ${{ matrix.tests }}
+
+  site:
+    name: Site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest one the README supports
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  scripts:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: git ls-files -z '*.sh' | xargs -0 shellcheck
