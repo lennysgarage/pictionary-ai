@@ -48,7 +48,7 @@ mv "$root/new" "$root/current"
 use_deck() {
   rm -rf "$data/images" "$data/stages"
   cp -r "$root/current/deck/." "$data/"
-  echo "https://$host" > "$data/public-url"
+  printf %s "https://$host" > "$data/public-url"
   chown -R promptanary:promptanary "$data"
 }
 healthy() { for _ in $(seq 60); do curl -sf -m 2 http://127.0.0.1:8010/api/health >/dev/null && return 0; sleep 1; done; return 1; }

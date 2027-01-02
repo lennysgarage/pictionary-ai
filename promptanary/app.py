@@ -84,7 +84,7 @@ class Hall:
         self.rooms: dict[str, Room] = {}
         # Kept on disk so the QR code still works if the server restarts mid-party.
         self.url_file = self.library.data / "public-url"
-        self.public_url = self.url_file.read_text() if self.url_file.exists() else ""
+        self.public_url = self.url_file.read_text().strip() if self.url_file.exists() else ""
         self.key = host_key()
         self.wrong_codes = Limit(WRONG_CODES)
         self.new_lobbies, self.new_solo = Limit(NEW_LOBBIES), Limit(NEW_SOLO)
