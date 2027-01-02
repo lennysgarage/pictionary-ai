@@ -421,6 +421,155 @@ def test_tv_needs_the_key_and_guests_cannot_run_the_game(client):
         assert room.phase is Phase.LOBBY and len(room.players) == 2
 
 
+def sit(socket, lobby, name, **extra):
+    socket.send_json({"role": "player", "code": lobby["code"], "name": name, **extra})
+    message = socket.receive_json()
+    assert message["type"] == "welcome", message
+    return message["token"]
+
+
+def wait_for(condition):
+    for _ in range(100):
+        if condition():
+            return
+        time.sleep(0.02)
+    raise AssertionError("That never happened")
+
+
+def test_whoever_creates_a_lobby_plays_in_it_and_runs_it(client, monkeypatch):
+    lobby = open_lobby(client)
+    room = app_module.hall.rooms[lobby["code"]]
+    with client.websocket_connect("/ws") as early, client.websocket_connect("/ws") as host, client.websocket_connect("/ws") as guest:
+        sit(early, lobby, "Theo")  # quicker than the host, which changes nothing
+        sit(host, lobby, "Ana", key=lobby["key"])
+        sit(guest, lobby, "Kim", key="wrong")
+        state = next_state(host, lambda s: s["count"] == 3)
+        assert state["me"]["captain"] and state["me"]["host"] and not state["tv"]
+        assert sorted(p["name"] for p in state["players"]) == ["Ana", "Kim", "Theo"]
+        for socket in (early, guest):
+            state = next_state(socket, lambda s: s["count"] == 3)
+            assert not state["me"]["captain"] and not state["me"]["host"] and not state["players"]
+            assert sorted(sum((s["members"] for s in state["sides"]), [])) == ["Ana", "Kim", "Theo"]  # no TV to look at
+        for socket in (early, guest):
+            socket.send_json({"type": "settings", "values": {"rounds": 3}})
+            socket.send_json({"type": "kick", "id": room.host})
+        host.send_json({"type": "settings", "values": {"seconds": 30}})
+        assert next_state(host, lambda s: s["settings"]["seconds"] == 30)["settings"]["rounds"] == 10
+        host.send_json({"type": "kick", "id": next(p.id for p in room.players.values() if p.name == "Kim")})
+        while (message := guest.receive_json())["type"] != "gone":  # right away, without Kim touching anything
+            pass
+        assert "removed you" in message["message"] and len(room.players) == 2
+        assert next_state(early, lambda s: s["count"] == 2)["me"]["captain"] is False
+
+        host.send_json({"type": "leave"})
+        while (message := host.receive_json())["type"] != "gone":
+            pass
+        assert message["message"] == ""
+        assert next_state(early, lambda s: s["count"] == 1)["me"]["host"]  # the next one takes over
+        early.send_json({"type": "leave"})
+        wait_for(lambda: lobby["code"] not in app_module.hall.rooms)  # nobody's left
+
+
+def test_the_host_keeps_control_through_a_short_absence(client, monkeypatch):
+    monkeypatch.setattr("promptanary.game.HOST_AWAY", 0.5)
+    lobby = open_lobby(client)
+    with client.websocket_connect("/ws") as guest:
+        with client.websocket_connect("/ws") as host:
+            token = sit(host, lobby, "Ana", key=lobby["key"])
+            sit(guest, lobby, "Theo")
+            next_state(guest, lambda s: s["count"] == 2)
+        room = app_module.hall.rooms[lobby["code"]]
+        wait_for(lambda: not room.players[room.host].connected)
+        assert room.captain == room.host
+        assert next_state(guest, lambda s: s["me"]["captain"])["me"]["host"]  # gone too long, and Theo is told without asking
+        with client.websocket_connect("/ws") as host:
+            sit(host, lobby, "", token=token)
+            assert next_state(host)["me"]["host"]
+            assert not next_state(guest, lambda s: not s["me"]["captain"])["me"]["host"]
+
+
+def test_a_tv_can_show_a_lobby_with_only_the_code(client):
+    lobby = open_lobby(client)
+    room = app_module.hall.rooms[lobby["code"]]
+    with client.websocket_connect("/ws") as host, client.websocket_connect("/ws") as tv:
+        sit(host, lobby, "Ana", key=lobby["key"])
+        tv.send_json({"role": "watch", "code": lobby["code"].lower()})
+        state = next_state(tv)
+        assert not state["control"] and "me" not in state and state["joinUrl"].endswith(lobby["code"])
+        assert next_state(host, lambda s: s["tv"])["me"]["host"]
+        for message in ({"type": "start"}, {"type": "kick", "id": room.host}, {"type": "settings", "values": {"rounds": 3}}, {"type": "leave"}, {"type": "close"}):
+            tv.send_json(message)
+        time.sleep(0.3)
+        assert room.phase is Phase.LOBBY and len(room.players) == 1 and room.settings.rounds == 10 and not room.closed
+        host.send_json({"type": "start"})
+        state = next_state(tv, lambda s: s["phase"] == "round")
+        assert state["round"]["prompt"] is None
+        tv.send_json({"type": "skip"})
+        time.sleep(0.2)
+        assert room.phase is Phase.ROUND
+    with client.websocket_connect("/ws") as tv:
+        for _ in range(app_module.WRONG_CODES):  # watching is no way around the limit on guessing codes
+            app_module.hall.wrong_codes.count("testclient")
+        tv.send_json({"role": "watch", "code": lobby["code"]})
+        assert tv.receive_json() == {"type": "gone", "message": app_module.SLOW_DOWN}
+
+
+def test_solo_starts_right_away_and_can_become_a_lobby(client, library, monkeypatch):
+    private = add_private_picture(library)
+    reply = client.post("/api/rooms?solo=true", headers=HOST)
+    lobby, room = reply.json(), app_module.hall.rooms[reply.json()["code"]]
+    assert room.general and room.solo  # even for the host, so it doesn't spoil the party's pictures
+    with client.websocket_connect("/ws") as me:
+        sit(me, lobby, "Ana", key=lobby["key"])
+        for game in (1, 2):
+            for number in range(1, 6):
+                state = next_state(me, lambda s: s["phase"] == "round" and s["round"]["game"] == game and s["round"]["number"] == number)
+                assert state["solo"] and state["round"]["total"] == 5 and room.round.image != private
+                me.send_json({"type": "skip"})
+                next_state(me, lambda s: s["phase"] == "reveal")
+                me.send_json({"type": "skip"})
+            next_state(me, lambda s: s["phase"] == "final")
+            if game == 1:
+                # It isn't open to anyone else, and looks like any code that doesn't exist.
+                assert client.get(f"/api/rooms/{lobby['code']}").status_code == 404
+                for hello in ({"name": "Theo"}, {"role": "watch"}):
+                    assert say_hello(client, code=lobby["code"], **hello) == say_hello(client, code="AAAA", **hello)
+                me.send_json({"type": "again"})
+        assert not any(c["played"] for c in library.cards())
+
+        monkeypatch.setattr(app_module, "MAX_LOBBIES", 0)  # no room for another lobby just now
+        me.send_json({"type": "invite"})
+        while (message := me.receive_json())["type"] != "refused":
+            pass
+        assert "Try again" in message["message"] and room.solo
+        monkeypatch.setattr(app_module, "MAX_LOBBIES", 4)
+        me.send_json({"type": "invite"})
+        state = next_state(me, lambda s: s["phase"] == "lobby" and not s["solo"])
+        assert not state["settings"]["teams"] and state["settings"]["rounds"] == 10 and state["settings"]["bonus"] == 0
+        assert state["me"]["host"] and state["sides"][0]["members"] == ["Ana"] and state["sides"][0]["score"] == 0
+        with client.websocket_connect("/ws") as friend:
+            sit(friend, lobby, "Theo")
+            next_state(me, lambda s: s["count"] == 2)
+
+
+def test_solo_games_do_not_take_slots_from_lobbies(client, monkeypatch):
+    monkeypatch.setattr(app_module, "MAX_LOBBIES", 1)
+    monkeypatch.setattr(app_module, "MAX_SOLO", 2)
+    solos = [client.post("/api/rooms?solo=true").json()["code"] for _ in range(2)]
+    assert client.post("/api/rooms?solo=true").status_code == 503
+    open_lobby(client)
+    assert client.post("/api/rooms").status_code == 503
+    rooms = app_module.hall.rooms
+    rooms[solos[0]].join("Ana")
+    for code in solos:
+        rooms[code].touched -= app_module.UNUSED_LIFETIME + 1
+    assert client.post("/api/rooms?solo=true").status_code == 200
+    assert solos[0] in rooms and solos[1] not in rooms  # Ana may only have locked her phone
+    rooms[solos[0]].touched -= app_module.ABANDONED
+    assert client.post("/api/rooms?solo=true").status_code == 200
+    assert solos[0] not in rooms
+
+
 def test_sharp_picture_is_locked_until_its_time(client):
     code = client.post("/api/rooms", headers=HOST).json()["code"]
     with client.websocket_connect("/ws") as tv, client.websocket_connect("/ws") as guest:

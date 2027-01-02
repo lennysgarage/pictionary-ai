@@ -1,6 +1,6 @@
 # Promptanary
 
-A party game. An AI painted something, the picture sharpens on the TV, and everyone guesses the prompt on their phones.
+A party game. An AI painted something, the picture sharpens, and everyone guesses the prompt. Play on phones around a TV, on computers, or by yourself.
 
 ## Game night
 
@@ -12,7 +12,7 @@ It prints a TV link and a deck link, and guests scan the QR code on the TV. The 
 
 - Keep the computer awake, and don't run another model on the GPU.
 - New to the game? "How to play" on the TV plays a 30-second demo for the room. On a phone it opens a practice round with real scores.
-- On the TV: `F` for full screen, space to pause, `→` to skip, `M` to turn the music on or off. The first person to join can also start, pause and skip from their phone.
+- On the TV: `F` for full screen, space to pause, `→` to skip, `M` to turn the music on or off. In a lobby the TV opened, the first person to join can also start, pause and skip from their phone.
 - The TV plays music in the lobby and during the game. The speaker button turns it off, and that screen remembers it. Browsers stay silent until someone clicks or presses a key on the page. Phones don't play any. To use other songs, change the mp3s in `frontend/src/music`. The ones there are by Kevin MacLeod, listed in `frontend/src/music/CREDITS.md`.
 - Phones that lock or lose signal rejoin with their score. If someone switches browsers, they get their seat back by typing the same name.
 - Click the address on the TV to copy the link.
@@ -23,22 +23,30 @@ It prints a TV link and a deck link, and guests scan the QR code on the TV. The 
 
 ### Lobbies
 
-Anyone who opens the site can create a lobby while the game is running. On a big screen it becomes the TV. On a phone, whoever creates it plays too and gets a link to share, so a game works without a TV.
+Anyone who opens the site can do three things while the game is running:
+
+- **Create a lobby.** Whoever creates it is the host and plays too, on a phone or a computer. They get the code to share, the settings and the Start button, and can tap a player to remove them. If the host leaves, or is disconnected for a minute, the next player can run the game.
+- **Play solo.** Five rounds start right away. Nobody else can join until the player presses "Invite friends" at the end, which turns it into a normal lobby. Solo only uses the general deck, even in the host's browser, so it doesn't use up your own pictures.
+- **Use this screen as the TV** (`/tv`). Type a lobby's code to show it there, before or during a game. A TV like that only shows the game, and the host keeps the controls. "Show on a TV" in the lobby opens the same thing in a second window. A lobby opened on the TV itself is run from the TV, which is what the link from `./party.sh` does.
+
+Without a TV, the scores and the best and worst guesses show up on the players' own screens.
+
+What a lobby can play depends on the host key:
 
 - **Without the host key**, a lobby only plays the general deck. Your own prompts, photos and guest pictures stay out, and there are no bonus rounds, so nobody else can use your GPU.
 - **With the host key**, it plays everything. The TV link has the key in it, and that browser remembers it for the address you opened. To create full lobbies from another device, open `/tv?key=...` there once.
 - Whoever opens a lobby can only run that one. The deck page always needs the host key.
-- Up to 20 lobbies without the key can be open at once. They close about 30 minutes after everyone leaves, or after a minute if nobody joined. When all the slots are taken, one that everyone left makes way after 3 minutes, or one that's sitting idle after 30.
+- Up to 20 lobbies without the key can be open at once. They close about 30 minutes after everyone leaves, or after a minute if nobody joined. When all the slots are taken, one that everyone left makes way after 3 minutes, or one that's sitting idle after 30. Solo games have their own slots, twice as many, and close 3 minutes after the player leaves.
 - After 30 wrong codes in 10 minutes, a network has to wait before trying more. People already in a lobby aren't affected. The limits are at the top of `promptanary/app.py`.
 
 ## How it plays
 
-- 10 rounds of 45 seconds, in teams of 3, plus one bonus round. The TV lobby changes all of that.
-- To play only the pictures you added yourself, set **Pictures** to **Only ours** in the TV lobby. It needs a lobby opened with the host key. Bonus rounds have their own setting, and a game with fewer pictures than rounds is just shorter.
+- 10 rounds of 45 seconds, everyone for themselves, plus one bonus round. Whoever runs the lobby can change all of that, and set up teams of 2, 3 or 4.
+- To play only the pictures you added yourself, set **Pictures** to **Only ours** in the lobby. It needs a lobby opened with the host key. Bonus rounds have their own setting, and a game with fewer pictures than rounds is just shorter.
 - Pictures start blocky and are fully sharp a little before halfway. To change that, edit `STAGES` in `promptanary/library.py` (widths in pixels) and `SHARP_BY` in `promptanary/game.py`.
-- Players have a name and a team. Anyone can rename their team from their phone in the lobby, and shuffling the teams resets the names.
-- A team scores its best guess in each round, up to 1,000 points. Early guesses are worth more.
-- Before the game, guests can write a prompt for the bonus round. Their team sits that round out and earns the average of what everyone else scores. It pays double.
+- With teams on, anyone can rename their team in the lobby, and shuffling the teams resets the names.
+- Your best guess in each round counts, or your team's, up to 1,000 points. Early guesses are worth more.
+- Before the game, guests can write a prompt for the bonus round. Whoever wrote it sits that round out, along with their team, and earns the average of what everyone else scores. It pays double.
 
 ## The deck
 
@@ -76,7 +84,7 @@ Run the same command again after changing the game or approving more general pic
 - The Pi needs a system based on Debian 13, `cloudflared`, and sudo without a password.
 - The first run gives the Pi its own Cloudflare tunnel, then prints the command that points the address at it.
 - The game runs as its own user, which can't read anyone's home folder. Check on it with `sudo journalctl -u promptanary`.
-- It's set to 4 lobbies of 12, in `scripts/pi/promptanary.service`. On a Pi 2, 24 players in 3 lobbies got their scores in about 0.2 seconds. With 64 players, pictures took up to 6 seconds.
+- It's set to 4 lobbies of 12, plus 8 solo games, in `scripts/pi/promptanary.service`. On a Pi 2, 24 players in 3 lobbies got their scores in about 0.2 seconds. With 64 players, pictures took up to 6 seconds.
 - Codes only work at the address they came from. A party on your PC has its own address, which is the one in the QR code.
 
 ## How it's built
@@ -90,7 +98,7 @@ Run the same command again after changing the game or approving more general pic
 | `frontend/src/Tutorial.tsx` | The practice round and the TV demo. Their picture isn't in the deck |
 | `promptanary/library.py` | Prompts, approvals and pictures |
 | `scripts/pi/` | What the Raspberry Pi installs and runs |
-| `frontend/` | React pages for phones, the TV and the deck |
+| `frontend/` | React pages for players, the TV and the deck |
 
 ```bash
 uv run pytest                                              # tests

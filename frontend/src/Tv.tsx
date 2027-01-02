@@ -1,39 +1,90 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { LOBBY, openLobby, savedLobby, useRoom, type Lobby as Opened } from './live'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { findLobby, hostKey, LOBBY, openLobby, savedLobby, useRoom } from './live'
 import { useMusic } from './music'
-import { Badge, Message, Meter, Picture, rankOf, tint, useCountdown, Who, Wordmark } from './parts'
+import { Badge, CodeInput, GameOptions, Message, Meter, Picture, rankOf, tint, useCountdown, Who, Wordmark } from './parts'
 import { ordinal } from './Phone'
 import { Demo } from './Tutorial'
-import type { Game, Settings, Side } from './types'
+import type { Game, Side } from './types'
 
 type Send = (type: string, extra?: object) => void
 type Sound = ReturnType<typeof useMusic>
-export default function Tv() {
+
+/** With a code in the address it shows that lobby. Otherwise it opens one and runs it. */
+export default function Tv({ linked }: { linked: string }) {
+  const [watching, setWatching] = useState(linked)
   const [lobby, setLobby] = useState(savedLobby)
+  const [opening, setOpening] = useState(() => new URLSearchParams(location.search).has('key')) // the launcher's link goes straight in
   const [problem, setProblem] = useState('')
-  const reopen = useCallback(() => { sessionStorage.removeItem(LOBBY); setLobby(null) }, [])
+  useEffect(() => { hostKey() }, []) // saves the key if the link had one
+  const reopen = useCallback(() => { sessionStorage.removeItem(LOBBY); setLobby(null); setOpening(true) }, [])
+  const watch = useCallback((code: string, reason = '') => {
+    history.replaceState(null, '', code ? `/tv/${code}` : '/tv')
+    setWatching(code)
+    setProblem(reason)
+  }, [])
+  const lost = useCallback((reason: string) => watch('', reason), [watch])
 
   useEffect(() => {
-    if (lobby || problem) return
+    if (watching || lobby || !opening) return
     let stale = false
     openLobby().then(opened => {
       if (stale) return
       sessionStorage.setItem(LOBBY, JSON.stringify(opened))
       setLobby(opened)
-    }, (error: Error) => !stale && setProblem(error.message))
+      setOpening(false)
+    }, (error: Error) => {
+      if (stale) return
+      setProblem(error.message)
+      setOpening(false)
+    })
     return () => { stale = true }
-  }, [lobby, problem])
+  }, [watching, lobby, opening])
 
-  if (problem) return <Message title="No lobby yet"><p>{problem}</p><button onClick={() => setProblem('')}>Try again</button></Message>
-  if (!lobby) return <Message title="Opening a lobby…" />
-  return <Stage key={lobby.code} lobby={lobby} onGone={reopen} />
+  if (watching) return <Stage key={watching} lobby={{ code: watching }} onGone={lost} />
+  if (lobby) return <Stage key={lobby.code} lobby={lobby} onGone={reopen} />
+  if (opening) return <Message title="Opening a lobby…" />
+  return <Setup problem={problem} onWatch={watch} onOpen={() => { setProblem(''); setOpening(true) }} />
 }
 
-function Stage({ lobby, onGone }: { lobby: Opened; onGone: () => void }) {
-  const { game, online, notice, gone, send } = useRoom(lobby.code, { role: 'tv', key: lobby.key })
+function Setup({ problem, onWatch, onOpen }: { problem: string; onWatch: (code: string) => void; onOpen: () => void }) {
+  const [code, setCode] = useState('')
+  const [wrong, setWrong] = useState('')
+  const show = async (event: FormEvent) => {
+    event.preventDefault()
+    if (code.length !== 4) return setWrong('Type the 4-letter code first.')
+    try {
+      await findLobby(code)
+      onWatch(code)
+    } catch (error) {
+      setWrong((error as Error).message)
+    }
+  }
+  return (
+    <main className="join">
+      <Wordmark />
+      <h2>This screen is the TV</h2>
+      <form onSubmit={show}>
+        <div className="field">
+          <label htmlFor="code">Show a lobby that's already open</label>
+          <CodeInput value={code} onChange={setCode} />
+          <button className="solid">Show it</button>
+        </div>
+        {(wrong || problem) && <p className="problem" role="alert">{wrong || problem}</p>}
+      </form>
+      <section className="more">
+        <p>Nobody has made one yet?</p>
+        <button onClick={onOpen}>Open a new lobby here</button>
+      </section>
+      <nav><a href="/">Play on this device instead</a></nav>
+    </main>
+  )
+}
+
+function Stage({ lobby, onGone }: { lobby: { code: string; key?: string }; onGone: (reason: string) => void }) {
+  const { game, online, notice, gone, send } = useRoom(lobby.code, lobby.key ? { role: 'tv', key: lobby.key } : { role: 'watch' })
   const sound = useMusic(game)
   const { toggle } = sound
-  useEffect(() => { if (gone !== null) onGone() }, [gone, onGone])
+  useEffect(() => { if (gone !== null) onGone(gone) }, [gone, onGone])
   useEffect(() => {
     const press = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return
@@ -46,7 +97,7 @@ function Stage({ lobby, onGone }: { lobby: Opened; onGone: () => void }) {
     return () => removeEventListener('keydown', press)
   }, [game, send, toggle])
 
-  if (!game) return <Message title="Opening a lobby…" />
+  if (!game) return <Message title={lobby.key ? 'Opening a lobby…' : `Looking for ${lobby.code}…`} />
   return (
     <main className={`tv ${game.phase}`}>
       {(notice || !online) && <p className="notice" role="alert">{online ? notice : 'Lost the game server. Reconnecting…'}</p>}
@@ -60,13 +111,12 @@ function Stage({ lobby, onGone }: { lobby: Opened; onGone: () => void }) {
 function Lobby({ game, send, sound }: { game: Game; send: Send; sound: Sound }) {
   const { settings, players } = game
   const [demo, setDemo] = useState(false)
-  const set = (values: Partial<Settings>) => send('settings', { values })
   return (
     <>
       <section className="invite">
         <Wordmark />
-        <img className="qr" src={`/api/qr/${game.code}?ticket=${game.ticket}&to=${encodeURIComponent(game.joinUrl ?? '')}`} alt={`QR code for ${game.joinUrl}`} />
-        <p><JoinLink url={game.joinUrl ?? ''} label="Scan to join, or go to" /></p>
+        <img className="qr" src={`/api/qr/${game.code}?ticket=${game.ticket}&to=${encodeURIComponent(game.joinUrl)}`} alt={`QR code for ${game.joinUrl}`} />
+        <p><JoinLink url={game.joinUrl} label="Scan to join, or go to" /></p>
         <p className="roomcode" aria-label="Room code">{game.code}</p>
       </section>
       <section className="crowd">
@@ -75,35 +125,27 @@ function Lobby({ game, send, sound }: { game: Game; send: Send; sound: Sound }) 
           {game.sides.map(side => (
             <li key={side.id} style={tint(side)}>
               {settings.teams && <strong>{side.name}</strong>}
-              {players.filter(p => p.side === side.id).map(p => (
+              {players.filter(p => p.side === side.id).map(p => !game.control ? (
+                <span key={p.id} className={`chip ${p.connected ? '' : 'away'}`}><Badge name={p.name} />{p.name}</span>
+              ) : (
                 <button key={p.id} className={`chip ${p.connected ? '' : 'away'}`} title={`Remove ${p.name}`} onClick={() => confirm(`Remove ${p.name}?`) && send('kick', { id: p.id })}><Badge name={p.name} />{p.name}</button>
               ))}
             </li>
           ))}
         </ul>
         <div className="controls">
-          {!game.general && (
-            <label>Pictures
-              <select value={settings.own ? 'own' : 'all'} onChange={e => set({ own: e.target.value === 'own' })}>
-                <option value="all">All</option>
-                <option value="own">Only ours</option>
-              </select>
-            </label>
-          )}
-          <label>Rounds<Pick value={settings.rounds} options={[3, 5, 8, 10, 12, 15]} onPick={rounds => set({ rounds })} /></label>
-          <label>Seconds<Pick value={settings.seconds} options={[30, 45, 60, 90]} onPick={seconds => set({ seconds })} /></label>
-          {!game.general && <label>Bonus rounds<Pick value={settings.bonus} options={[0, 1, 2, 3, 5]} onPick={bonus => set({ bonus })} /></label>}
-          <label>Teams of<Pick value={settings.teams ? settings.team_size : 1} options={[1, 2, 3, 4]} onPick={n => set(n === 1 ? { teams: false } : { teams: true, team_size: n })} /></label>
-          {settings.teams && <button onClick={() => send('shuffle')}>Shuffle teams</button>}
+          {game.control && <GameOptions game={game} set={values => send('settings', { values })} />}
+          {game.control && settings.teams && <button onClick={() => send('shuffle')}>Shuffle teams</button>}
           <button onClick={() => setDemo(true)}>How to play</button>
-          <NewLobby game={game} send={send} />
+          {game.control && <NewLobby game={game} send={send} />}
           <Mute sound={sound} />
-          <button className="solid" disabled={!players.length || !game.deck} onClick={() => send('start')}>Start game</button>
+          {game.control ? <button className="solid" disabled={!players.length || !game.deck} onClick={() => send('start')}>Start game</button>
+            : <p>The host starts the game from their own screen.</p>}
         </div>
         <p className="small">
           {game.deck ? `${game.deck} ${settings.own ? 'of our own ' : ''}${game.deck === 1 ? 'picture' : 'pictures'} ${game.general ? 'in the general deck' : 'ready'}`
             : settings.own ? 'None of our own pictures are approved yet' : 'No pictures approved yet'}
-          {settings.bonus > 0 && `, ${game.bonusReady} guest ${game.bonusReady === 1 ? 'prompt' : 'prompts'} painted`}. F for full screen, space to pause, → to skip, M for music.
+          {settings.bonus > 0 && `, ${game.bonusReady} guest ${game.bonusReady === 1 ? 'prompt' : 'prompts'} painted`}. F for full screen, {game.control && 'space to pause, → to skip, '}M for music.
           {sound.wanted && <> Music by <a href="https://incompetech.com" target="_blank" rel="noreferrer">Kevin MacLeod</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>.</>}
         </p>
       </section>
@@ -161,11 +203,6 @@ function Mute({ sound: { on, toggle } }: { sound: Sound }) {
   )
 }
 
-function Pick({ value, options, onPick }: { value: number; options: number[]; onPick: (n: number) => void }) {
-  const all = options.includes(value) ? options : [...options, value].sort((a, b) => a - b)
-  return <select value={value} onChange={e => onPick(Number(e.target.value))}>{all.map(n => <option key={n} value={n}>{n === 1 && options[0] === 1 ? '1 (no teams)' : n}</option>)}</select>
-}
-
 /** A team with its players underneath, since people look for their own name. */
 function SideName({ side, players, short }: { side: Side; players: boolean; short?: boolean }) {
   return <><span>{side.name}</span>{players && (short ? <span className="who">{side.members.map(name => <Badge key={name} name={name} />)}</span> : <Who names={side.members} />)}</>
@@ -209,9 +246,9 @@ function Play({ game, send, sound }: { game: Game; send: Send; sound: Sound }) {
           ))}
         </ol>
         <footer>
-          <span><JoinLink url={game.joinUrl ?? ''} label="Join at" /></span>
-          <button onClick={() => send('pause', { on: !game.paused })}>{game.paused ? 'Resume' : 'Pause'}</button>
-          <button onClick={() => send('skip')}>{reveal ? 'Next' : 'End round'}</button>
+          <span><JoinLink url={game.joinUrl} label="Join at" /></span>
+          {game.control && <button onClick={() => send('pause', { on: !game.paused })}>{game.paused ? 'Resume' : 'Pause'}</button>}
+          {game.control && <button onClick={() => send('skip')}>{reveal ? 'Next' : 'End round'}</button>}
         </footer>
       </section>
     </>
@@ -236,7 +273,7 @@ function Final({ game, send, sound }: { game: Game; send: Send; sound: Sound }) 
         <dl className="awards">
           {game.awards.map(a => <div key={a.title}><dt>{a.title}</dt><dd><b>{a.player}</b> {a.detail}</dd></div>)}
         </dl>
-        <footer><button className="solid" onClick={() => send('again')}>Play again</button><NewLobby game={game} send={send} /><Mute sound={sound} /></footer>
+        <footer>{game.control && <><button className="solid" onClick={() => send('again')}>Play again</button><NewLobby game={game} send={send} /></>}<Mute sound={sound} /></footer>
       </section>
     </>
   )

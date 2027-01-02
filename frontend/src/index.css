@@ -59,17 +59,20 @@ select { min-height: 44px; padding: 0.4rem 0.6rem; background: var(--ink-3); bor
 
 .message, .join { min-height: 100dvh; max-width: 30rem; margin: auto; padding: 2rem 1.25rem; display: grid; align-content: center; gap: 1.25rem; }
 .join form { display: grid; gap: 1rem; }
-.join label { display: grid; gap: 0.35rem; font-weight: 650; }
+.join label { font-weight: 650; }
 .join .field { display: grid; grid-template-columns: 1fr auto; gap: 0.35rem 0.5rem; }
 .join .field label { grid-column: 1 / -1; }
 .join .dice { width: 56px; padding: 0; display: grid; place-items: center; border-color: var(--paper); }
 .dice svg { width: 30px; fill: var(--paper); }
 .dice circle { fill: var(--ink); }
-.join .code { font: 400 2rem/1 var(--display); letter-spacing: 0.2em; }
-.join a { color: var(--dim); }
-.join .create { display: grid; gap: 0.5rem; padding-top: 1.25rem; border-top: 2px solid var(--ink-3); }
+.join .code { font: 400 1.6rem/1 var(--display); letter-spacing: 0.2em; }
+.join .field .solid { min-width: 5.5rem; }
+.join .more { display: grid; gap: 0.5rem; padding-top: 1.25rem; border-top: 2px solid var(--ink-3); }
+.join nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; color: var(--dim); }
+.join nav button { min-height: 0; padding: 0.4rem 0; border: 0; font-weight: 400; text-decoration: underline; }
+.join nav a { padding: 0.4rem 0; color: inherit; }
 .big { min-height: 60px; font-size: 1.2rem; }
-.join form .big { background: var(--gold); border-color: var(--gold); color: var(--ink); }
+.join .main { background: var(--gold); border-color: var(--gold); color: var(--ink); }
 
 /* Phones wear their team's colour, so teammates can find each other */
 .phone {
@@ -91,20 +94,29 @@ select { min-height: 44px; padding: 0.4rem 0.6rem; background: var(--ink-3); bor
 .phone .lesson h2 { font-size: 1.6rem; }
 .phone .facts li { padding-left: 0.8rem; border-left: 6px solid var(--side); }
 .phone .card { display: grid; gap: 0.7rem; padding: 1rem; background: var(--paper); }
-.phone .share { gap: 0.3rem; }
+.phone .leave { min-height: 40px; margin-left: auto; padding: 0.3rem 0.8rem; }
+.phone .share .wordmark, .phone .share .qr { display: none; }
 .phone .share .roomcode { font: 400 2.6rem/1.1 var(--display); letter-spacing: 0.12em; }
 .phone .share p { overflow-wrap: anywhere; }
-.phone .share button { justify-self: start; }
+.phone .team { color: var(--ink); }
 .phone .team .chip { background: var(--side); }
+.phone .team button.chip { min-height: 0; border: 0; }
+.phone .team > h3 { font: 400 1.35rem/1.15 var(--display); overflow-wrap: anywhere; }
 .phone .title { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .phone .title h3 { min-width: 0; font: 400 1.35rem/1.15 var(--display); overflow-wrap: anywhere; }
 .phone .title input { flex: 1; min-width: 0; }
 .phone .quote { font-size: 1.15rem; font-weight: 650; }
-.phone .captain { display: grid; gap: 0.6rem; margin-top: auto; padding-top: 1rem; }
+.phone .others { display: grid; gap: 0.9rem; }
+.phone .waiting, .phone .start { margin-top: auto; }
+.phone .start, .phone .quiet { position: sticky; bottom: 0; padding: 0.6rem 0; background: var(--side); }
+.phone .start .solid { flex: 1; }
+.phone .options { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.phone .options label { display: grid; gap: 0.2rem; font-size: 0.9rem; font-weight: 650; }
+.phone .options select { background: var(--ink); color: var(--paper); font-weight: 400; }
 .phone .offline, .phone .notice { padding: 0.6rem 0.8rem; background: var(--ink); color: var(--paper); }
 .phone .picture { width: min(100%, 38dvh); align-self: center; background: rgb(23 19 15 / 0.25); }
 .phone.reveal .picture { width: min(100%, 46dvh); }
-.phone .hint { text-align: center; font-weight: 650; }
+.phone .hint { display: flex; justify-content: center; gap: 0.2rem 1.5rem; flex-wrap: wrap; font-weight: 650; }
 .phone .clock { display: grid; gap: 0.3rem; }
 .phone .clock span { font: 400 1.6rem/1 var(--display); text-align: center; font-variant-numeric: tabular-nums; }
 .phone .clock i { height: 8px; background: var(--ink); transform-origin: left; transition: transform 200ms linear; }
@@ -119,10 +131,54 @@ select { min-height: 44px; padding: 0.4rem 0.6rem; background: var(--ink-3); bor
 .guesses .mate { font-size: 0.92em; }
 .guesses .badge { margin-right: 0.5em; }
 .phone .quiet { margin-top: auto; }
-.phone .quiet button { flex: 1; }
+.phone .quiet button { flex: 1; padding-inline: 0.5rem; white-space: nowrap; }
 .phone .tally { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
 .phone .tally div { padding: 0.8rem; background: var(--ink); color: var(--paper); }
 .phone .tally dd { font: 400 1.6rem/1.2 var(--display); }
+.standings { display: grid; gap: 0.6rem; padding: 0.9rem; background: var(--ink); color: var(--paper); }
+.standings li { display: grid; grid-template-columns: 1.4em minmax(0, 1fr) auto 4em; gap: 0.5rem; padding-left: 0.6rem; border-left: 8px solid var(--side); font-variant-numeric: tabular-nums; }
+.standings i, .standings em { font-style: normal; }
+.standings i { color: var(--dim); }
+.standings span { overflow-wrap: anywhere; }
+.standings em { color: var(--side); }
+.standings b { grid-column: 4; text-align: right; }
+.standings .mine span { font-weight: 750; }
+.showtv { width: min(32rem, calc(100vw - 2rem)); padding: 1.5rem; border: 2px solid var(--paper); background: var(--ink); color: var(--paper); }
+.showtv[open] { display: grid; gap: 1rem; }
+.showtv::backdrop { background: rgb(23 19 15 / 0.75); }
+.showtv section { display: grid; gap: 0.5rem; justify-items: start; padding-top: 1rem; border-top: 2px solid var(--ink-3); }
+.showtv b { overflow-wrap: anywhere; }
+.phone .showtv .roomcode { color: var(--gold); font-size: 1.2rem; }
+.phone .showtv button.solid { background: var(--gold); border-color: var(--gold); color: var(--ink); }
+.phone .showtv :focus-visible { outline-color: var(--gold); }
+
+/* A player on a computer: the picture, the invitation or the final scores on the left, and their team's colour on the right */
+@media (min-width: 860px) and (min-height: 480px) {
+  .phone:has(> .picture, > .share), .phone.final:has(> .standings) {
+    --gap: 1.5rem;
+    --left: min(100dvh - 2 * var(--gap), 100vw - 24rem - 3 * var(--gap), 60vw);
+    --right: min(40rem, 100vw - var(--left) - 3 * var(--gap));
+    --edge: calc((100vw - var(--left) - var(--right) - var(--gap)) / 2);
+    width: var(--right); max-width: none; min-height: calc(100dvh - 2 * var(--gap)); padding: 1.5rem;
+    margin: var(--gap) var(--edge) var(--gap) calc(var(--edge) + var(--left) + var(--gap));
+  }
+  .phone:has(> .share) { --left: 23rem; --right: min(46rem, 100vw - var(--left) - 3 * var(--gap)); }
+  .phone > .picture, .phone > .share, .phone.final > .standings { position: fixed; top: var(--gap); left: var(--edge); width: var(--left); }
+  .phone > .picture, .phone.reveal > .picture { width: var(--left); background: var(--ink-3); }
+  .phone > .share { bottom: var(--gap); align-content: space-between; overflow: auto; padding: 0; background: none; color: var(--paper); }
+  .phone .share .wordmark { display: grid; font-size: 2.4rem; }
+  .phone .share .qr { display: block; width: min(100%, 44dvh); }
+  .phone .share h3 { color: var(--dim); }
+  .phone .share .roomcode { color: var(--gold); }
+  .phone.lobby .hero { grid-template-columns: 1fr auto; padding-top: 0; }
+  .phone.lobby .hero button { grid-area: 1 / 2 / span 2; align-self: center; }
+  .phone .others { grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); }
+  .phone.final > .standings { max-height: calc(100dvh - 2 * var(--gap)); overflow: auto; padding: 0; }
+  .phone.final > .standings li { align-items: center; padding: 1rem 1.25rem; border: 0; background: var(--side); color: var(--ink); font: 400 clamp(1.1rem, 2vw, 1.7rem)/1.2 var(--display); }
+  .phone.final > .standings i { color: inherit; }
+  .phone.final > .many { gap: 0.8dvh; }
+  .phone.final > .many li { padding-block: 0.7dvh; font-size: min(1.5rem, 2.9dvh); }
+}
 
 /* The TV, sized from the screen so it reads from the couch */
 .tv { --u: min(1vw, 1.78vh); height: 100vh; overflow: hidden; padding: calc(var(--u) * 3); display: grid; gap: calc(var(--u) * 3); font-size: calc(var(--u) * 1.6); }
@@ -148,6 +204,7 @@ select { min-height: 44px; padding: 0.4rem 0.6rem; background: var(--ink-3); bor
 .controls { display: flex; flex-wrap: wrap; align-items: end; gap: calc(var(--u) * 1.2); }
 .controls label { display: grid; gap: 0.2em; font-size: 0.85em; color: var(--dim); }
 .controls select { color: var(--paper); }
+.controls > p { margin-left: auto; align-self: center; }
 .controls .solid { margin-left: auto; background: var(--gold); border-color: var(--gold); font-size: 1.15em; }
 .small { font-size: 0.85em; color: var(--dim); }
 .small a { color: inherit; }
