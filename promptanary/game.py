@@ -27,6 +27,8 @@ GUESS_GAP = 0.7  # seconds between guesses from one player
 MAX_GUESS = 90
 MAX_PROMPT = 90
 MAX_TEAM_NAME = 20
+SOLO_ROUNDS = 5
+HOST_AWAY = 60  # seconds the host can be gone before someone else gets to run the game
 TEAM_NAMES = [
     "Disco Raccoons", "Feral Interns", "Soup Enthusiasts", "Midnight Geese", "Loose Cannons", "Couch Goblins",
     "Snack Cartel", "Velvet Moose", "Rogue Pigeons", "Champagne Problems", "Unpaid Actors", "Spicy Accountants",
@@ -54,7 +56,7 @@ class Settings:
     rounds: int = 10
     seconds: int = 45
     bonus: int = 1
-    teams: bool = True
+    teams: bool = False
     own: bool = False  # only pictures the host added
     team_size: int = 3
     reveal_seconds: int = 12
@@ -80,6 +82,8 @@ class Player:
     screens: int = 0  # open connections
     guesses: list[dict] = field(default_factory=list)  # this round
     last_guess: float = 0.0
+    away: float = 0.0  # when their last screen closed
+    gone: str | None = None  # why, once they've left or been removed
 
     @property
     def connected(self) -> bool:
@@ -117,18 +121,22 @@ class Round:
 
 
 class Room:
-    def __init__(self, code: str, library: Library, scorer: Scorer, painter: Painter, general: bool = False) -> None:
-        """A `general` room is one anyone can open: only the general deck, and nothing gets painted."""
+    def __init__(self, code: str, library: Library, scorer: Scorer, painter: Painter,
+                 general: bool = False, solo: bool = False) -> None:
+        """A `general` room is one anyone can open: only the general deck, and nothing gets painted.
+        A `solo` one is a short game for one player, until they ask for company."""
         self.code = code
         self.key = secrets.token_urlsafe(16)  # for the screen that opened it
         self.ticket = secrets.token_urlsafe(9)  # everyone inside gets it, and pictures need it
-        self.general = general
+        self.general, self.solo = general, solo
+        self.host = ""  # the player who created it, or whoever they left it to
+        self.hosted = False  # by a player. Otherwise the TV that opened it is in charge
         self.seen: dict[str, float] = {}  # a general room's own play history
         self.screens = 0  # open TVs
         self.games = 0
         self.closed = ""  # why, once it is
         self.library, self.scorer, self.painter = library, scorer, painter
-        self.settings = Settings(bonus=0) if general else Settings()
+        self.settings = Settings(rounds=SOLO_ROUNDS, bonus=0) if solo else Settings(bonus=0) if general else Settings()
         self.players: dict[str, Player] = {}
         self.sides: dict[str, Side] = {}
         self.submissions: dict[str, Submission] = {}
@@ -182,8 +190,22 @@ class Room:
         self.changed()
         return player
 
-    def remove(self, pid: str) -> None:
+    def appoint(self, player: Player) -> None:
+        self.host, self.hosted = player.id, True
+        self.changed()
+
+    def disconnected(self, player: Player) -> None:
+        player.screens -= 1
+        player.away = time.monotonic()
+        if player.id == self.host and not player.connected:
+            asyncio.get_running_loop().call_later(HOST_AWAY + 0.1, self.changed)  # someone else may be in charge by then
+        self.changed()
+
+    def remove(self, pid: str, reason: str = "The host removed you from this game.") -> None:
         if player := self.players.pop(pid, None):
+            player.gone = reason
+            if pid == self.host:
+                self.host = self.captain or ""
             self.submissions.pop(pid, None)
             if not self.members(player.side):
                 self.sides.pop(player.side, None)
@@ -194,6 +216,10 @@ class Room:
 
     @property
     def captain(self) -> str | None:
+        """Who can run the game: the host, or while they're away or there isn't one, the first player here."""
+        host = self.players.get(self.host)
+        if host and (host.connected or time.monotonic() - host.away < HOST_AWAY):
+            return host.id
         return next((p.id for p in self.players.values() if p.connected), None)
 
     def new_side(self, name: str) -> Side:
@@ -274,6 +300,13 @@ class Room:
         if before != (self.settings.teams, self.settings.team_size):
             self.shuffle()
         self.changed()
+
+    def invite(self) -> None:
+        """Turns a solo game into a normal lobby, with the same player in it."""
+        if self.solo:
+            self.solo, self.settings = False, Settings(bonus=0)
+            self.back_to_lobby()
+            self.shuffle()
 
     # -- the guests' own prompts
 
@@ -518,15 +551,17 @@ class Room:
         """The whole game as one screen should show it. The answer appears only at the reveal."""
         reveal = self.phase in (Phase.REVEAL, Phase.FINAL)
         sides = sorted(self.sides.values(), key=lambda s: -s.score)
-        if player and not reveal:
-            # Phones only show other teams at the reveal. Leaving them out until then means a
-            # guess is sent to one team's phones instead of everyone's.
+        captain = self.captain
+        in_charge = self.hosted and bool(player) and captain == player.id
+        if player and self.phase is Phase.ROUND:
+            # Players don't see other teams during a round. Leaving them out means a guess is
+            # sent to one team's phones instead of everyone's.
             sides = [s for s in sides if s.id == player.side]
         view = {
             "type": "state", "code": self.code, "ticket": self.ticket, "phase": self.phase, "paused": self.paused,
             "remaining": round(self.remaining() * 1000), "duration": round(self.duration * 1000),
             "settings": {k: getattr(self.settings, k) for k in (*Settings.LIMITS, *Settings.SWITCHES)},
-            "general": self.general, "tv": self.screens > 0, "count": len(self.players),
+            "general": self.general, "solo": self.solo, "tv": self.screens > 0, "count": len(self.players),
             "deck": len(self.library.playable(self.general, self.settings.own)) if self.phase is Phase.LOBBY and not player else 0,
             "takingPrompts": self.taking_prompts,
             "bonusReady": 0 if player else sum(s.ready and not s.used for s in self.submissions.values()),
@@ -535,7 +570,8 @@ class Room:
                 "similarity": s.similarity, "members": [p.name for p in self.members(s.id)],
                 "online": any(p.connected for p in self.members(s.id)),
             } for s in sides],
-            "players": [{"id": p.id, "name": p.name, "side": p.side, "connected": p.connected} for p in self.players.values() if not player],
+            "players": [{"id": p.id, "name": p.name, "side": p.side, "connected": p.connected} for p in self.players.values()
+                        if not player or (in_charge and self.phase is Phase.LOBBY)],
             "round": None, "awards": self.awards if self.phase is Phase.FINAL else [],
         }
         if self.round and self.phase in (Phase.ROUND, Phase.REVEAL):
@@ -548,7 +584,7 @@ class Room:
         if player:
             mine = self.submissions.get(player.id)
             view["me"] = {
-                "id": player.id, "name": player.name, "side": player.side, "captain": self.captain == player.id,
+                "id": player.id, "name": player.name, "side": player.side, "captain": captain == player.id, "host": in_charge,
                 "guesses": player.guesses[-6:], "best": max((g["similarity"] for g in player.guesses), default=0),
                 "sittingOut": self.sitting_out(player),
                 "mates": [{"name": p.name, "guess": max(p.guesses, key=lambda g: g["similarity"], default=None)}

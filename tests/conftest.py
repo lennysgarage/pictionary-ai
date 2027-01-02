@@ -51,7 +51,7 @@ def library(tmp_path):
 def room(library, monkeypatch):
     monkeypatch.setattr(game_module, "GUESS_GAP", 0)
     room = Room("TEST", library, FakeScorer(), FakePainter())
-    room.settings.rounds, room.settings.bonus = 2, 0
+    room.settings.rounds, room.settings.bonus, room.settings.teams = 2, 0, True
     return room
 
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import type { Game, Side } from './types'
+import type { Game, Settings, Side } from './types'
 
 const COLORS = ['#ff5a36', '#ffc21a', '#12b5a0', '#4b8dff', '#ff8fc7', '#b7e14b', '#b58cff', '#ff9f43', '#5fd3f3', '#e8637c', '#d9c7a0', '#6fcf7c']
 export const sideColor = (n: number) => COLORS[n] ?? `hsl(${(n * 137.5) % 360} 70% 66%)`
@@ -62,9 +62,58 @@ export function Badge({ name }: { name: string }) {
   return <i className="badge" aria-hidden="true">{name.split(' ').slice(0, 2).map(word => [...word][0]).join('').toUpperCase()}</i>
 }
 
-/** People as bubbles. */
-export function Who({ names, me }: { names: string[]; me?: string }) {
-  return <span className="who">{names.map(name => <span key={name} className={`chip ${name === me ? 'me' : ''}`}><Badge name={name} />{name === me ? 'You' : name}</span>)}</span>
+/** People as bubbles, each in their own colour with `sides`. With `onPick`, everyone but you is a button. */
+export function Who({ names, me, sides, onPick }: { names: string[]; me?: string; sides?: Side[]; onPick?: (name: string) => void }) {
+  return (
+    <span className="who">
+      {names.map(name => {
+        const style = sides && tint(sides.find(s => s.members.includes(name)))
+        const label = <><Badge name={name} />{name === me ? 'You' : name}</>
+        return onPick && name !== me
+          ? <button key={name} type="button" className="chip" style={style} title={`Remove ${name}`} onClick={() => onPick(name)}>{label}</button>
+          : <span key={name} className={`chip ${name === me ? 'me' : ''}`} style={style}>{label}</span>
+      })}
+    </span>
+  )
+}
+
+/** What whoever runs the lobby can change before the game. */
+export function GameOptions({ game, set }: { game: Game; set: (values: Partial<Settings>) => void }) {
+  const { settings, general } = game
+  return (
+    <>
+      {!general && (
+        <label>Pictures
+          <select value={settings.own ? 'own' : 'all'} onChange={e => set({ own: e.target.value === 'own' })}>
+            <option value="all">All</option>
+            <option value="own">Only ours</option>
+          </select>
+        </label>
+      )}
+      <label>Rounds<Pick value={settings.rounds} options={[3, 5, 8, 10, 12, 15]} onPick={rounds => set({ rounds })} /></label>
+      <label>Seconds<Pick value={settings.seconds} options={[30, 45, 60, 90]} onPick={seconds => set({ seconds })} /></label>
+      {!general && <label>Bonus rounds<Pick value={settings.bonus} options={[0, 1, 2, 3, 5]} onPick={bonus => set({ bonus })} /></label>}
+      <label>Teams
+        <select value={settings.teams ? settings.team_size : 0} onChange={e => set(e.target.value === '0' ? { teams: false } : { teams: true, team_size: Number(e.target.value) })}>
+          <option value={0}>None</option>
+          {[2, 3, 4].map(n => <option key={n} value={n}>{n} each</option>)}
+        </select>
+      </label>
+    </>
+  )
+}
+
+function Pick({ value, options, onPick }: { value: number; options: number[]; onPick: (n: number) => void }) {
+  const all = options.includes(value) ? options : [...options, value].sort((a, b) => a - b)
+  return <select value={value} onChange={e => onPick(Number(e.target.value))}>{all.map(n => <option key={n} value={n}>{n}</option>)}</select>
+}
+
+/** Where to type a lobby code. */
+export function CodeInput({ value, onChange }: { value: string; onChange: (code: string) => void }) {
+  return (
+    <input id="code" className="code" value={value} onChange={e => onChange(e.target.value.toUpperCase().replace(/[^A-Z]/g, ''))}
+      maxLength={4} autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} placeholder="ABCD" enterKeyHint="go" />
+  )
 }
 
 export function Wordmark() {

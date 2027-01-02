@@ -95,7 +95,7 @@ export function Practice({ teams, bonus, onDone }: Rules) {
 
 /** Practice before joining, when there's no team colour or header to sit under. */
 export function PracticePage({ onDone }: { onDone: () => void }) {
-  return <main className="phone" style={tint()}><Practice teams bonus onDone={onDone} /></main>
+  return <main className="phone" style={tint()}><Practice teams={false} bonus onDone={onDone} /></main>
 }
 
 interface Scene { seconds: number; stages: number[]; say: string; guess?: string; score?: number; writes?: string }

@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 from promptanary.config import ROOT
-from promptanary.game import Phase, Refused
+from promptanary.game import Phase, Refused, Room
 from promptanary.library import STAGES, stage_image
 from promptanary.scoring import points
 
@@ -27,6 +27,16 @@ def test_shuffled_teams_are_even(room, count):
     assert max(sizes) - min(sizes) <= 1
     assert count <= 1 or count == 1 or min(sizes) >= (2 if count > 4 else 1)
     assert len({s.color for s in room.sides.values()}) == len(sizes)
+
+
+def test_everyone_plays_for_themselves_until_teams_are_turned_on(library):
+    room = Room("TEST", library, None, None)
+    players = fill(room, 5)
+    assert [s.name for s in room.sides.values()] == [p.name for p in players]
+    room.configure({"teams": True, "team_size": 2})
+    assert len(room.sides) == 3 and not {s.name for s in room.sides.values()} & {p.name for p in players}
+    room.configure({"teams": False})
+    assert sorted(s.name for s in room.sides.values()) == [p.name for p in players]
 
 
 def test_room_holds_forty_and_no_more(room):

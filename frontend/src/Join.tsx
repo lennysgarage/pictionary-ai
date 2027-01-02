@@ -1,96 +1,91 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { hostKey, LOBBY, openLobby, savedSeat } from './live'
+import { findLobby, hostKey, LOBBY, openLobby, savedSeat } from './live'
 import { NAME_LENGTH, randomName } from './names'
+import { CodeInput, Wordmark } from './parts'
 import { Phone } from './Phone'
-import { Wordmark } from './parts'
 import { PracticePage } from './Tutorial'
 
 const LAST_NAME = 'promptanary.name'
-// Too small to be the screen everyone watches, so whoever creates a lobby here plays in it.
-const small = matchMedia('(max-width: 700px), (max-height: 500px)').matches
+interface Seat { code: string; name?: string; lobbyKey?: string }
 
 export function Join({ linked }: { linked: string }) {
   const [code, setCode] = useState(linked.slice(0, 4))
   const [name, setName] = useState(localStorage.getItem(LAST_NAME) ?? '')
-  const [seat, setSeat] = useState<{ code: string; name?: string } | null>(savedSeat(linked) ? { code: linked } : null)
+  const [seat, setSeat] = useState<Seat | null>(savedSeat(linked) ? { code: linked } : null)
   const [problem, setProblem] = useState('')
   const [learning, setLearning] = useState(false)
-  const [asking, setAsking] = useState(linked.length !== 4) // for the code, when the link didn't have a working one
-  const [opening, setOpening] = useState(false)
+  const [home, setHome] = useState(linked.length !== 4) // a link with a working code only asks for a name
+  const [busy, setBusy] = useState<'' | 'lobby' | 'solo' | 'join'>('')
   useEffect(() => { hostKey() }, []) // saves the key if the link had one
 
-  if (seat) return <Phone {...seat} onLeave={reason => { setSeat(null); setProblem(reason); setAsking(true) }} />
+  const leave = (reason: string) => {
+    setSeat(null)
+    setProblem(reason)
+    setHome(true)
+    if (reason) return
+    setCode('') // they left on purpose
+    history.replaceState(null, '', '/')
+  }
+  if (seat) return <Phone {...seat} onLeave={leave} />
 
   if (learning) return <PracticePage onDone={() => setLearning(false)} />
 
-  const sit = (code: string, name: string) => {
-    localStorage.setItem(LAST_NAME, name)
-    history.replaceState(null, '', `/${code}`)
-    setCode(code)
-    setProblem('')
-    setSeat({ code, name })
-  }
-
-  const create = async () => {
-    if (!small) {
-      sessionStorage.removeItem(LOBBY)
-      location.href = '/tv'
-      return
-    }
-    const clean = name.trim()
+  /** Takes a seat in the lobby `find` comes back with, or says why not. */
+  const sit = async (doing: typeof busy, clean: string, find: () => Promise<{ code: string; key?: string }>) => {
+    if (busy) return
     if (!clean) return setProblem('Type your name first.')
-    setOpening(true)
+    setBusy(doing)
+    setProblem('')
     try {
-      sit((await openLobby()).code, clean)
+      const lobby = await find()
+      localStorage.setItem(LAST_NAME, clean)
+      setName(clean)
+      setCode(lobby.code)
+      history.replaceState(null, '', `/${lobby.code}`)
+      setSeat({ code: lobby.code, name: clean, lobbyKey: lobby.key })
     } catch (error) {
       setProblem((error as Error).message)
+      setHome(true)
     }
-    setOpening(false)
+    setBusy('')
   }
-
-  const join = async (event: FormEvent) => {
-    event.preventDefault()
-    const clean = name.trim()
-    if (!clean) return setProblem('Type your name first.')
-    try {
-      const reply = await fetch(`/api/rooms/${encodeURIComponent(code)}`)
-      if (!reply.ok) {
-        setAsking(true)
-        return setProblem(reply.status === 404 ? `There's no lobby ${code}. Check the code with whoever opened it.` : (await reply.json()).detail)
-      }
-    } catch {
-      return setProblem("Can't reach the game. Check your signal and try again.")
-    }
-    sit(code, clean)
-  }
+  const create = () => sit('lobby', name.trim(), () => openLobby())
+  const solo = () => sit('solo', name.trim() || randomName(), () => openLobby(true))
+  const join = () => code.length === 4 ? sit('join', name.trim(), async () => { await findLobby(code); return { code } }) : setProblem('Type the 4-letter code first.')
+  const on = (act: () => void) => (event: FormEvent) => { event.preventDefault(); act() }
 
   return (
     <main className="join">
       <Wordmark />
       <p>An AI painted something. Guess what it was told to paint.</p>
-      <form onSubmit={join}>
-        {asking && (
-          <label>
-            Lobby code
-            <input className="code" value={code} onChange={e => setCode(e.target.value.toUpperCase().replace(/[^A-Z]/g, ''))}
-              maxLength={4} autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} placeholder="ABCD" />
-          </label>
-        )}
+      <form onSubmit={on(home ? create : join)}>
         <div className="field">
           <label htmlFor="name">Your name</label>
-          <input id="name" value={name} onChange={e => setName(e.target.value)} maxLength={NAME_LENGTH} autoComplete="given-name" enterKeyHint="go" autoFocus={!asking} />
+          <input id="name" value={name} onChange={e => setName(e.target.value)} maxLength={NAME_LENGTH} autoComplete="given-name" enterKeyHint="go" autoFocus={!home} />
           <Dice onRoll={setName} />
         </div>
         {problem && <p className="problem" role="alert">{problem}</p>}
-        <button className="big" disabled={code.length !== 4 || !name.trim()}>Join {asking ? 'game' : code}</button>
-        <button type="button" onClick={() => setLearning(true)}>How to play</button>
+        {home ? (
+          <>
+            <button className="big main">{busy === 'lobby' ? 'Opening…' : 'Create a lobby'}</button>
+            <button type="button" className="big" onClick={solo}>{busy === 'solo' ? 'Opening…' : 'Play solo'}</button>
+          </>
+        ) : <button className="big main" disabled={!name.trim()}>Join {code}</button>}
       </form>
-      {asking && (
-        <section className="create">
-          <button className="big" onClick={create} disabled={opening}>{opening ? 'Opening…' : 'Create a lobby'}</button>
-        </section>
+      {home && (
+        <form className="more" onSubmit={on(join)}>
+          <div className="field">
+            <label htmlFor="code">Have a code?</label>
+            <CodeInput value={code} onChange={setCode} />
+            <button className="solid">Join</button>
+          </div>
+        </form>
       )}
-      <a href="https://github.com/lennysgarage" target="_blank" rel="noreferrer">Made by lennysgarage</a>
+      <nav>
+        <button type="button" onClick={() => setLearning(true)}>How to play</button>
+        {home && <a href="/tv" onClick={() => sessionStorage.removeItem(LOBBY)}>Use this screen as the TV</a>}
+        <a href="https://github.com/lennysgarage" target="_blank" rel="noreferrer">Made by lennysgarage</a>
+      </nav>
     </main>
   )
 }

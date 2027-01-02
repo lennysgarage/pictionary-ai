@@ -10,9 +10,10 @@ const Tv = lazy(() => import('./Tv'))
 const Deck = lazy(() => import('./Deck'))
 
 const path = location.pathname.replace(/^\/+|\/+$/g, '')
+const tv = path.match(/^tv(?:\/(.*))?$/)
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Suspense>{path === 'tv' ? <Tv /> : path === 'deck' ? <Deck /> : <Join linked={path.toUpperCase()} />}</Suspense>
+    <Suspense>{tv ? <Tv linked={(tv[1] ?? '').toUpperCase()} /> : path === 'deck' ? <Deck /> : <Join linked={path.toUpperCase()} />}</Suspense>
   </StrictMode>,
 )
